@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mermachine/egi/protocol/schemas/commands.json",
+  "title": "Egi Commands",
+  "description": "Commands sent by the agent client to the egi plugin. See protocol/commands.md for prose docs. Combat actions are structurally absent by design.",
+  "oneOf": [
+    { "$ref": "#/$defs/Hello" },
+    { "$ref": "#/$defs/MoveTo" },
+    { "$ref": "#/$defs/Follow" },
+    { "$ref": "#/$defs/Stop" },
+    { "$ref": "#/$defs/Interact" },
+    { "$ref": "#/$defs/MenuSelect" },
+    { "$ref": "#/$defs/DismissDialog" },
+    { "$ref": "#/$defs/Emote" },
+    { "$ref": "#/$defs/ChatSend" },
+    { "$ref": "#/$defs/Posture" },
+    { "$ref": "#/$defs/Query" },
+    { "$ref": "#/$defs/RequestMode" }
+  ],
+  "$defs": {
+    "Target": {
+      "description": "Reference to an in-world entity, by name or by id.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": { "name": { "type": "string" } },
+          "required": ["name"]
+        },
+        {
+          "type": "object",
+          "properties": { "id": { "type": "string" } },
+          "required": ["id"]
+        }
+      ]
+    },
+
+    "BaseCommand": {
+      "type": "object",
+      "properties": {
+        "type": { "type": "string" },
+        "id": { "type": "string", "description": "Client-generated command id, echoed in command_ack." }
+      },
+      "required": ["type", "id"]
+    },
+
+    "Hello": {
+      "description": "First message after connecting. Not strictly a command but uses the same channel.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "hello" },
+        "id": { "type": "string" },
+        "secret": { "type": "string", "description": "Shared secret for auth. May be empty if auth disabled." },
+        "protocolVersion": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["type", "secret", "protocolVersion"]
+    },
+
+    "MoveTo": {
+      "allOf": [{ "$ref": "#/$defs/BaseCommand" }],
+      "properties": {
+        "type": { "const": "move_to" },
+        "id": { "type": "string" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" },
+        "zone": { "type": "string" }
+      },
+      "required": ["type", "id", "x", "y", "z", "zone"]
+    },
+
+    "Follow": {
+      "allOf": [{ "$ref": "#/$defs/BaseCommand" }],
+      "properties": {
+        "type": { "const": "follow" },
+        "id": { "type": "string" },
+        "target": { "$ref": "#/$defs/Target" },
+        "distance": { "type": "number", "minimum": 0, "default": 3.0 }
+      },
+      "required": ["type", "id", "target"]
+    },
+
+    "Stop": {
+      "allOf": [{ "$ref": "#/$defs/BaseCommand" }],
+      "properties": {
+        "type": { "const": "stop" },
+        "id": { "type": "string" }
+      },
+      "required": ["type", "id"]
+    },
+
+    "Interact": {
+      "allOf": [{ "$ref": "#/$defs/BaseCommand" }],
+      "properties": {
+        "type": { "const": "interact" },
+        "id": { "type": "string" },
+        "target": { "$ref": "#/$defs/Target" }
+      },
+      "required": ["type", "id", "target"]
+    },
+
+    "MenuSelect": {
+      "allOf": [{ "$ref": "#/$defs/BaseCommand" }],
+      "properties": {
+        "type": { "const": "menu_select" },
+        "id": { "type": "string" },
+        "index": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["type", "id", "index"]
+    },
+
+    "DismissDialog": {
+      "allOf": [{ "$ref": "#/$defs/BaseCommand" }],
+      "properties": {
+        "type": { "const": "dismiss_dialog" },
+        "id": { "type": "string" }
+      },
+      "required": ["type", "id"]
+    },
+
+    "Emote": {
+      "allOf": [{ "$ref": "#/$defs/BaseCommand" }],
+      "properties": {
+        "type": { "const": "emote" },
+        "id": { "type": "string" },
+        "emote": { "type": "string", "description": "Emote name without leading slash, e.g. 'wave'." },
+        "target": {
+          "oneOf": [
+            { "$ref": "#/$defs/Target" },
+            { "type": "null" }
+          ]
+        }
+      },
+      "required": ["type", "id", "emote"]
+    },
+
+    "ChatSend": {
+      "description": "Send a chat message. Strongly gated; see protocol/commands.md and ARCHITECTURE.md.",
+      "allOf": [{ "$ref": "#/$defs/BaseCommand" }],
+      "properties": {
+        "type": { "const": "chat" },
+        "id": { "type": "string" },
+        "channel": {
+          "anyOf": [
+            { "enum": ["say", "tell", "party", "fc"] },
+            { "type": "string", "pattern": "^linkshell:[1-8]$" },
+            { "type": "string", "pattern": "^cwlinkshell:[1-8]$" }
+          ]
+        },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "recipient": {
+          "type": ["string", "null"],
+          "description": "Required for 'tell'. Form: 'Name@World' for cross-world."
+        }
+      },
+      "required": ["type", "id", "channel", "text"]
+    },
+
+    "Posture": {
+      "allOf": [{ "$ref": "#/$defs/BaseCommand" }],
+      "properties": {
+        "type": { "const": "posture" },
+        "id": { "type": "string" },
+        "posture": { "enum": ["sit", "stand", "lie", "jump"] },
+        "on": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": { "object": { "type": "string" } },
+              "required": ["object"]
+            },
+            { "type": "null" }
+          ]
+        }
+      },
+      "required": ["type", "id", "posture"]
+    },
+
+    "Query": {
+      "allOf": [{ "$ref": "#/$defs/BaseCommand" }],
+      "properties": {
+        "type": { "const": "query" },
+        "id": { "type": "string" },
+        "what": { "enum": ["current_zone", "nearby_npcs", "inventory", "equipped", "currency"] }
+      },
+      "required": ["type", "id", "what"]
+    },
+
+    "RequestMode": {
+      "description": "Agent can request coop->solo (lock down). solo->coop requires human confirmation.",
+      "allOf": [{ "$ref": "#/$defs/BaseCommand" }],
+      "properties": {
+        "type": { "const": "request_mode" },
+        "id": { "type": "string" },
+        "mode": { "enum": ["solo", "coop"] }
+      },
+      "required": ["type", "id", "mode"]
+    }
+  }
+}

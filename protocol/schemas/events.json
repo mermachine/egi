@@ -1,0 +1,287 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mermachine/egi/protocol/schemas/events.json",
+  "title": "Egi Events",
+  "description": "Events emitted by the egi plugin to the agent client. See protocol/events.md for prose docs.",
+  "oneOf": [
+    { "$ref": "#/$defs/Welcome" },
+    { "$ref": "#/$defs/ModeChange" },
+    { "$ref": "#/$defs/ZoneChange" },
+    { "$ref": "#/$defs/Location" },
+    { "$ref": "#/$defs/EntityNearby" },
+    { "$ref": "#/$defs/Dialogue" },
+    { "$ref": "#/$defs/Cutscene" },
+    { "$ref": "#/$defs/QuestUpdate" },
+    { "$ref": "#/$defs/Chat" },
+    { "$ref": "#/$defs/EmoteReceived" },
+    { "$ref": "#/$defs/CombatState" },
+    { "$ref": "#/$defs/HpChanged" },
+    { "$ref": "#/$defs/InventoryChange" },
+    { "$ref": "#/$defs/CurrencyChange" },
+    { "$ref": "#/$defs/Housing" },
+    { "$ref": "#/$defs/Error" },
+    { "$ref": "#/$defs/CommandAck" }
+  ],
+  "$defs": {
+    "Mode": { "enum": ["solo", "coop"] },
+
+    "Character": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "world": { "type": "string" },
+        "dataCenter": { "type": "string" },
+        "job": { "type": "string", "description": "Job/class abbreviation, e.g. 'ACN', 'SMN', 'WHM'." },
+        "level": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["name", "world", "dataCenter", "job", "level"]
+    },
+
+    "Entity": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "enum": ["monster", "npc", "player", "object"] },
+        "name": { "type": "string" },
+        "level": { "type": ["integer", "null"] },
+        "hostile": { "type": "boolean" },
+        "distance": { "type": "number", "minimum": 0 }
+      },
+      "required": ["id", "kind", "name", "hostile", "distance"]
+    },
+
+    "DialogueOption": {
+      "type": "object",
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "text": { "type": "string" }
+      },
+      "required": ["index", "text"]
+    },
+
+    "BaseEvent": {
+      "type": "object",
+      "properties": {
+        "type": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "timestamp"]
+    },
+
+    "Welcome": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "welcome" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "protocolVersion": { "type": "integer", "minimum": 1 },
+        "character": { "$ref": "#/$defs/Character" },
+        "mode": { "$ref": "#/$defs/Mode" }
+      },
+      "required": ["type", "timestamp", "protocolVersion", "character", "mode"]
+    },
+
+    "ModeChange": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "mode_change" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "mode": { "$ref": "#/$defs/Mode" }
+      },
+      "required": ["type", "timestamp", "mode"]
+    },
+
+    "ZoneChange": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "zone_change" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "from": { "type": ["string", "null"] },
+        "to": { "type": "string" },
+        "territoryId": { "type": "integer" }
+      },
+      "required": ["type", "timestamp", "to", "territoryId"]
+    },
+
+    "Location": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "location" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" },
+        "heading": { "type": "number", "description": "Radians." },
+        "zone": { "type": "string" }
+      },
+      "required": ["type", "timestamp", "x", "y", "z", "heading", "zone"]
+    },
+
+    "EntityNearby": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "entity_nearby" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "entities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Entity" }
+        }
+      },
+      "required": ["type", "timestamp", "entities"]
+    },
+
+    "Dialogue": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "dialogue" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "speaker": { "type": "string" },
+        "text": { "type": "string" },
+        "options": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DialogueOption" },
+          "description": "Present only when player must select a response."
+        }
+      },
+      "required": ["type", "timestamp", "speaker", "text"]
+    },
+
+    "Cutscene": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "cutscene" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "speaker": { "type": ["string", "null"] },
+        "text": { "type": "string" },
+        "skippable": { "type": "boolean" }
+      },
+      "required": ["type", "timestamp", "text", "skippable"]
+    },
+
+    "QuestUpdate": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "quest_update" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "questId": { "type": "integer" },
+        "questName": { "type": "string" },
+        "state": { "enum": ["accepted", "progress", "completed", "abandoned"] },
+        "objective": { "type": ["string", "null"] }
+      },
+      "required": ["type", "timestamp", "questId", "questName", "state"]
+    },
+
+    "ChatChannel": {
+      "description": "Normalized chat channel. Linkshells use 'linkshell:N' (1-indexed).",
+      "anyOf": [
+        { "enum": ["say", "yell", "shout", "tell", "party", "alliance", "fc", "novice", "system"] },
+        { "type": "string", "pattern": "^linkshell:[1-8]$" },
+        { "type": "string", "pattern": "^cwlinkshell:[1-8]$" }
+      ]
+    },
+
+    "Chat": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "chat" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "channel": { "$ref": "#/$defs/ChatChannel" },
+        "sender": { "type": "string" },
+        "world": { "type": ["string", "null"] },
+        "text": { "type": "string" }
+      },
+      "required": ["type", "timestamp", "channel", "sender", "text"]
+    },
+
+    "EmoteReceived": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "emote_received" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "actor": { "type": "string" },
+        "emote": { "type": "string" },
+        "targeted": { "type": "boolean" }
+      },
+      "required": ["type", "timestamp", "actor", "emote", "targeted"]
+    },
+
+    "CombatState": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "combat_state" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "inCombat": { "type": "boolean" }
+      },
+      "required": ["type", "timestamp", "inCombat"]
+    },
+
+    "HpChanged": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "hp_changed" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "hpPercent": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "inCombat": { "type": "boolean" }
+      },
+      "required": ["type", "timestamp", "hpPercent", "inCombat"]
+    },
+
+    "InventoryChange": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "inventory_change" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "item": { "type": "string" },
+        "delta": { "type": "integer" },
+        "reason": { "enum": ["loot", "purchase", "trade", "vendor", "other"] }
+      },
+      "required": ["type", "timestamp", "item", "delta", "reason"]
+    },
+
+    "CurrencyChange": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "currency_change" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "currency": { "type": "string" },
+        "delta": { "type": "integer" },
+        "newTotal": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["type", "timestamp", "currency", "delta", "newTotal"]
+    },
+
+    "Housing": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "housing" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "event": { "enum": ["entered", "exited", "item_placed", "item_removed"] },
+        "detail": { "type": ["string", "null"] }
+      },
+      "required": ["type", "timestamp", "event"]
+    },
+
+    "Error": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "error" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "context": { "type": "object" }
+      },
+      "required": ["type", "timestamp", "code", "message"]
+    },
+
+    "CommandAck": {
+      "allOf": [{ "$ref": "#/$defs/BaseEvent" }],
+      "properties": {
+        "type": { "const": "command_ack" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "commandId": { "type": "string" },
+        "status": { "enum": ["accepted", "rejected", "completed", "failed"] },
+        "detail": { "type": ["string", "null"] }
+      },
+      "required": ["type", "timestamp", "commandId", "status"]
+    }
+  }
+}

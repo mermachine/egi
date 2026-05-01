@@ -1,0 +1,32 @@
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+.npm
+.eslintcache
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Env
+.env
+.env.local
+.env.*.local
+
+# Dalamud / .NET (for the plugin/ subdir later)
+bin/
+obj/
+*.user
+*.userprefs
+*.suo
+
+# Project-local scratch
+.scratch/

@@ -1,0 +1,294 @@
+// Egi protocol types. Hand-maintained to mirror protocol/schemas/*.json.
+// Canonical prose docs live in protocol/events.md and protocol/commands.md.
+
+export const PROTOCOL_VERSION = 1;
+
+export type Mode = "solo" | "coop";
+
+export interface Character {
+  name: string;
+  world: string;
+  dataCenter: string;
+  /** Job/class abbreviation, e.g. "ACN", "SMN", "WHM". */
+  job: string;
+  level: number;
+}
+
+export interface Entity {
+  id: string;
+  kind: "monster" | "npc" | "player" | "object";
+  name: string;
+  level: number | null;
+  hostile: boolean;
+  distance: number;
+}
+
+export interface DialogueOption {
+  index: number;
+  text: string;
+}
+
+export type ChatChannel =
+  | "say"
+  | "yell"
+  | "shout"
+  | "tell"
+  | "party"
+  | "alliance"
+  | "fc"
+  | "novice"
+  | "system"
+  | `linkshell:${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}`
+  | `cwlinkshell:${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}`;
+
+/** Channels the agent is allowed to *send* on (subset of ChatChannel). */
+export type ChatSendChannel = Extract<
+  ChatChannel,
+  "say" | "tell" | "party" | "fc" | `linkshell:${number}` | `cwlinkshell:${number}`
+>;
+
+// ----- Events (plugin → agent) -----
+
+interface BaseEvent {
+  type: string;
+  /** ISO 8601 UTC. */
+  timestamp: string;
+}
+
+export interface WelcomeEvent extends BaseEvent {
+  type: "welcome";
+  protocolVersion: number;
+  character: Character;
+  mode: Mode;
+}
+
+export interface ModeChangeEvent extends BaseEvent {
+  type: "mode_change";
+  mode: Mode;
+}
+
+export interface ZoneChangeEvent extends BaseEvent {
+  type: "zone_change";
+  from: string | null;
+  to: string;
+  territoryId: number;
+}
+
+export interface LocationEvent extends BaseEvent {
+  type: "location";
+  x: number;
+  y: number;
+  z: number;
+  /** Heading in radians. */
+  heading: number;
+  zone: string;
+}
+
+export interface EntityNearbyEvent extends BaseEvent {
+  type: "entity_nearby";
+  entities: Entity[];
+}
+
+export interface DialogueEvent extends BaseEvent {
+  type: "dialogue";
+  speaker: string;
+  text: string;
+  /** Present only when player must select a response. */
+  options?: DialogueOption[];
+}
+
+export interface CutsceneEvent extends BaseEvent {
+  type: "cutscene";
+  speaker: string | null;
+  text: string;
+  skippable: boolean;
+}
+
+export interface QuestUpdateEvent extends BaseEvent {
+  type: "quest_update";
+  questId: number;
+  questName: string;
+  state: "accepted" | "progress" | "completed" | "abandoned";
+  objective?: string | null;
+}
+
+export interface ChatEvent extends BaseEvent {
+  type: "chat";
+  channel: ChatChannel;
+  sender: string;
+  world: string | null;
+  text: string;
+}
+
+export interface EmoteReceivedEvent extends BaseEvent {
+  type: "emote_received";
+  actor: string;
+  emote: string;
+  targeted: boolean;
+}
+
+export interface CombatStateEvent extends BaseEvent {
+  type: "combat_state";
+  inCombat: boolean;
+}
+
+export interface HpChangedEvent extends BaseEvent {
+  type: "hp_changed";
+  hpPercent: number;
+  inCombat: boolean;
+}
+
+export interface InventoryChangeEvent extends BaseEvent {
+  type: "inventory_change";
+  item: string;
+  delta: number;
+  reason: "loot" | "purchase" | "trade" | "vendor" | "other";
+}
+
+export interface CurrencyChangeEvent extends BaseEvent {
+  type: "currency_change";
+  currency: string;
+  delta: number;
+  newTotal: number;
+}
+
+export interface HousingEvent extends BaseEvent {
+  type: "housing";
+  event: "entered" | "exited" | "item_placed" | "item_removed";
+  detail?: string | null;
+}
+
+export interface ErrorEvent extends BaseEvent {
+  type: "error";
+  code: string;
+  message: string;
+  context?: Record<string, unknown>;
+}
+
+export interface CommandAckEvent extends BaseEvent {
+  type: "command_ack";
+  commandId: string;
+  status: "accepted" | "rejected" | "completed" | "failed";
+  detail?: string | null;
+}
+
+export type EgiEvent =
+  | WelcomeEvent
+  | ModeChangeEvent
+  | ZoneChangeEvent
+  | LocationEvent
+  | EntityNearbyEvent
+  | DialogueEvent
+  | CutsceneEvent
+  | QuestUpdateEvent
+  | ChatEvent
+  | EmoteReceivedEvent
+  | CombatStateEvent
+  | HpChangedEvent
+  | InventoryChangeEvent
+  | CurrencyChangeEvent
+  | HousingEvent
+  | ErrorEvent
+  | CommandAckEvent;
+
+export type EgiEventType = EgiEvent["type"];
+
+// ----- Commands (agent → plugin) -----
+
+interface BaseCommand {
+  type: string;
+  /** Client-generated id, echoed back in command_ack. */
+  id: string;
+}
+
+/** First message after connecting. Not a command per se; uses the same channel. */
+export interface HelloCommand {
+  type: "hello";
+  /** Optional id; not required for hello. */
+  id?: string;
+  secret: string;
+  protocolVersion: number;
+}
+
+export type Target = { name: string } | { id: string };
+
+export interface MoveToCommand extends BaseCommand {
+  type: "move_to";
+  x: number;
+  y: number;
+  z: number;
+  zone: string;
+}
+
+export interface FollowCommand extends BaseCommand {
+  type: "follow";
+  target: Target;
+  distance?: number;
+}
+
+export interface StopCommand extends BaseCommand {
+  type: "stop";
+}
+
+export interface InteractCommand extends BaseCommand {
+  type: "interact";
+  target: Target;
+}
+
+export interface MenuSelectCommand extends BaseCommand {
+  type: "menu_select";
+  index: number;
+}
+
+export interface DismissDialogCommand extends BaseCommand {
+  type: "dismiss_dialog";
+}
+
+export interface EmoteCommand extends BaseCommand {
+  type: "emote";
+  /** Emote name without leading slash, e.g. "wave". */
+  emote: string;
+  target?: Target | null;
+}
+
+export interface ChatSendCommand extends BaseCommand {
+  type: "chat";
+  channel: ChatSendChannel;
+  text: string;
+  /** Required for "tell". Form: "Name@World" for cross-world. */
+  recipient?: string | null;
+}
+
+export interface PostureCommand extends BaseCommand {
+  type: "posture";
+  posture: "sit" | "stand" | "lie" | "jump";
+  on?: { object: string } | null;
+}
+
+export interface QueryCommand extends BaseCommand {
+  type: "query";
+  what: "current_zone" | "nearby_npcs" | "inventory" | "equipped" | "currency";
+}
+
+export interface RequestModeCommand extends BaseCommand {
+  type: "request_mode";
+  mode: Mode;
+}
+
+export type EgiCommand =
+  | MoveToCommand
+  | FollowCommand
+  | StopCommand
+  | InteractCommand
+  | MenuSelectCommand
+  | DismissDialogCommand
+  | EmoteCommand
+  | ChatSendCommand
+  | PostureCommand
+  | QueryCommand
+  | RequestModeCommand;
+
+export type EgiCommandType = EgiCommand["type"];
+
+/** Anything that can be sent on the wire from agent to plugin. */
+export type EgiOutbound = HelloCommand | EgiCommand;
