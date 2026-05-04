@@ -21,6 +21,13 @@ export interface MockEgiServerOptions {
   character?: Character;
   /** Initial mode. */
   mode?: Mode;
+  /**
+   * How long a newly-connected socket has to send a valid `hello` before it
+   * is closed. Until a socket completes the handshake it is not promoted to
+   * the active client and cannot displace an already-embodied agent.
+   * Default: 10s.
+   */
+  handshakeTimeoutMs?: number;
 }
 
 const DEFAULT_CHARACTER: Character = {
@@ -55,10 +62,12 @@ type ServerListenerMap = {
 export class MockEgiServer extends EventEmitter {
   private wss: WebSocketServer | null = null;
   private client: WebSocket | null = null;
+  private readonly pending: Set<WebSocket> = new Set();
   private readonly secret: string;
   private character: Character;
   private mode: Mode;
   private readonly preferredPort: number;
+  private readonly handshakeTimeoutMs: number;
 
   constructor(opts: MockEgiServerOptions = {}) {
     super();
@@ -66,6 +75,7 @@ export class MockEgiServer extends EventEmitter {
     this.secret = opts.secret ?? "";
     this.character = opts.character ?? DEFAULT_CHARACTER;
     this.mode = opts.mode ?? "solo";
+    this.handshakeTimeoutMs = opts.handshakeTimeoutMs ?? 10_000;
   }
 
   override on<K extends keyof ServerListenerMap>(event: K, listener: ServerListenerMap[K]): this {
@@ -100,17 +110,30 @@ export class MockEgiServer extends EventEmitter {
       });
 
       wss.on("connection", (ws) => {
-        if (this.client) {
-          // single-inhabitant rule: kick the prior connection
-          this.client.close(4000, "replaced");
-        }
-        this.client = ws;
-        this.emit("connected");
+        // A new socket is NOT the active client until it presents a valid
+        // `hello`. This prevents random connections (port scanners, buggy
+        // reconnect loops, hostile processes) from kicking a live agent.
+        // See protocol/README.md and issue #1.
+        this.pending.add(ws);
 
-        ws.on("message", (raw) => this.handleClientMessage(ws, raw));
+        const handshakeTimer = setTimeout(() => {
+          if (this.pending.has(ws)) {
+            ws.close(4003, "handshake timeout");
+          }
+        }, this.handshakeTimeoutMs);
+
+        const onPendingMessage = (raw: WebSocket.RawData) => {
+          this.handleHandshake(ws, raw, handshakeTimer, onPendingMessage);
+        };
+
+        ws.on("message", onPendingMessage);
         ws.on("close", () => {
-          if (this.client === ws) this.client = null;
-          this.emit("disconnected");
+          clearTimeout(handshakeTimer);
+          this.pending.delete(ws);
+          if (this.client === ws) {
+            this.client = null;
+            this.emit("disconnected");
+          }
         });
         ws.on("error", (err) => this.emit("error", err));
       });
@@ -126,6 +149,10 @@ export class MockEgiServer extends EventEmitter {
       this.client.close(1001, "shutting down");
       this.client = null;
     }
+    for (const ws of this.pending) {
+      ws.close(1001, "shutting down");
+    }
+    this.pending.clear();
     return new Promise<void>((resolve, reject) => {
       wss.close((err) => (err ? reject(err) : resolve()));
     });
@@ -171,7 +198,68 @@ export class MockEgiServer extends EventEmitter {
 
   // -------------------------------------------------------------------
 
-  private handleClientMessage(ws: WebSocket, raw: WebSocket.RawData): void {
+  /**
+   * Handle the first message from a pending socket. Must be a valid `hello`;
+   * anything else closes the pending socket without affecting the active
+   * client. Promotes the pending socket to active on success.
+   */
+  private handleHandshake(
+    ws: WebSocket,
+    raw: WebSocket.RawData,
+    handshakeTimer: NodeJS.Timeout,
+    onPendingMessage: (raw: WebSocket.RawData) => void,
+  ): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw.toString());
+    } catch {
+      ws.close(4004, "expected hello (malformed JSON)");
+      return;
+    }
+    if (!isObject(parsed) || parsed.type !== "hello") {
+      ws.close(4004, "expected hello as first message");
+      return;
+    }
+    const hello = parsed as unknown as HelloCommand;
+    if (this.secret !== "" && hello.secret !== this.secret) {
+      ws.close(4001, "unauthorized");
+      return;
+    }
+    if (typeof hello.protocolVersion !== "number" || hello.protocolVersion > PROTOCOL_VERSION) {
+      ws.close(4002, "unsupported protocol version");
+      return;
+    }
+
+    // Valid hello — promote this socket. Only NOW do we displace any
+    // existing active client (single-inhabitant rule).
+    clearTimeout(handshakeTimer);
+    this.pending.delete(ws);
+    ws.off("message", onPendingMessage);
+
+    if (this.client && this.client !== ws) {
+      this.client.close(4000, "replaced");
+    }
+    this.client = ws;
+    ws.on("message", (next) => this.handleActiveMessage(next));
+
+    this.emit("hello", hello);
+    this.emit("connected");
+
+    const welcome: WelcomeEvent = {
+      type: "welcome",
+      timestamp: new Date().toISOString(),
+      protocolVersion: PROTOCOL_VERSION,
+      character: this.character,
+      mode: this.mode,
+    };
+    ws.send(JSON.stringify(welcome));
+  }
+
+  /**
+   * Handle a message from the already-handshaked active client. Anything
+   * other than a malformed payload is treated as a command for emit.
+   */
+  private handleActiveMessage(raw: WebSocket.RawData): void {
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw.toString());
@@ -183,30 +271,12 @@ export class MockEgiServer extends EventEmitter {
       this.emit("error", new Error("client sent message without 'type' field"));
       return;
     }
-
     if (parsed.type === "hello") {
-      const hello = parsed as unknown as HelloCommand;
-      if (this.secret !== "" && hello.secret !== this.secret) {
-        ws.close(4001, "unauthorized");
-        return;
-      }
-      if (typeof hello.protocolVersion !== "number" || hello.protocolVersion > PROTOCOL_VERSION) {
-        ws.close(4002, "unsupported protocol version");
-        return;
-      }
-      this.emit("hello", hello);
-      const welcome: WelcomeEvent = {
-        type: "welcome",
-        timestamp: new Date().toISOString(),
-        protocolVersion: PROTOCOL_VERSION,
-        character: this.character,
-        mode: this.mode,
-      };
-      ws.send(JSON.stringify(welcome));
+      // Spec violation: hello after handshake. Surface as an error but
+      // don't kill the connection — the agent may have a bug we can survive.
+      this.emit("error", new Error("client sent duplicate hello after handshake"));
       return;
     }
-
-    // anything else is a command from the agent
     this.emit("command", parsed as unknown as EgiCommand);
   }
 }

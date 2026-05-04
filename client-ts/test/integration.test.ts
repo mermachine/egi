@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import WebSocket from "ws";
 import {
   ChatEvent,
   DialogueEvent,
@@ -124,6 +125,108 @@ describe("EgiClient + MockEgiServer end-to-end", () => {
     await waitUntil(() => says.length === 1, 500);
     expect(says).toHaveLength(1);
     expect(says[0]?.text).toBe("Hello there!");
+  });
+});
+
+describe("MockEgiServer single-inhabitant rule (issue #1)", () => {
+  let server: MockEgiServer;
+  let client: EgiClient;
+  let port: number;
+
+  beforeEach(async () => {
+    server = new MockEgiServer({
+      port: 0,
+      secret: "test-secret",
+      handshakeTimeoutMs: 200,
+    });
+    port = await server.start();
+    client = new EgiClient({
+      url: `ws://127.0.0.1:${port}`,
+      secret: "test-secret",
+    });
+    await client.connect();
+  });
+
+  afterEach(async () => {
+    await client.close().catch(() => undefined);
+    await server.stop().catch(() => undefined);
+  });
+
+  it("does not kick the active client when a new socket connects and disconnects without hello", async () => {
+    let disconnected = false;
+    client.on("disconnected", () => {
+      disconnected = true;
+    });
+
+    // Open a raw socket and immediately close it. Old (buggy) behavior:
+    // this would kick `client` the moment the connection event fired.
+    const intruder = new WebSocket(`ws://127.0.0.1:${port}`);
+    await new Promise<void>((resolve) => intruder.once("open", () => resolve()));
+    intruder.close();
+
+    // Give the server time to (incorrectly) react.
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(disconnected).toBe(false);
+    expect(client.isConnected).toBe(true);
+
+    // And the active client is still actually receiving events.
+    const seen: ZoneChangeEvent[] = [];
+    client.on("zone_change", (e) => seen.push(e));
+    server.simulateZoneChange("Limsa Lominsa Lower Decks", 129);
+    await waitUntil(() => seen.length === 1);
+    expect(seen[0]?.to).toBe("Limsa Lominsa Lower Decks");
+  });
+
+  it("does not kick the active client when a new socket presents a bad secret", async () => {
+    let disconnected = false;
+    client.on("disconnected", () => {
+      disconnected = true;
+    });
+
+    const intruder = new WebSocket(`ws://127.0.0.1:${port}`);
+    await new Promise<void>((resolve) => intruder.once("open", () => resolve()));
+    intruder.send(JSON.stringify({ type: "hello", secret: "wrong", protocolVersion: 1 }));
+    await new Promise<void>((resolve) => intruder.once("close", () => resolve()));
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(disconnected).toBe(false);
+    expect(client.isConnected).toBe(true);
+  });
+
+  it("does not kick the active client when a new socket times out without sending hello", async () => {
+    let disconnected = false;
+    client.on("disconnected", () => {
+      disconnected = true;
+    });
+
+    const intruder = new WebSocket(`ws://127.0.0.1:${port}`);
+    await new Promise<void>((resolve) => intruder.once("open", () => resolve()));
+    // Sit silently. handshakeTimeoutMs is 200ms in this suite.
+    await new Promise<void>((resolve) => intruder.once("close", () => resolve()));
+
+    expect(disconnected).toBe(false);
+    expect(client.isConnected).toBe(true);
+    intruder.close();
+  });
+
+  it("DOES kick the active client when a new socket presents a valid hello (single inhabitant preserved)", async () => {
+    let disconnected = false;
+    client.on("disconnected", () => {
+      disconnected = true;
+    });
+
+    const usurper = new EgiClient({
+      url: `ws://127.0.0.1:${port}`,
+      secret: "test-secret",
+    });
+    await usurper.connect();
+
+    await waitUntil(() => disconnected);
+    expect(disconnected).toBe(true);
+    expect(usurper.isConnected).toBe(true);
+
+    await usurper.close();
   });
 });
 
