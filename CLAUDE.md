@@ -16,7 +16,7 @@ canonical design docs and they are good; do not duplicate them here.
 
 ```
 egi/
-├── plugin/        # NOT YET — Dalamud C# plugin will live here
+├── plugin/        # Dalamud C# plugin (phase 0: scaffold + /egi heartbeat)
 ├── protocol/      # Wire protocol (markdown is canonical, schemas/ aspirational)
 │   ├── events.md      # plugin → agent
 │   ├── commands.md    # agent → plugin
@@ -25,17 +25,23 @@ egi/
 └── docs/          # research-notes.md, etc.
 ```
 
-## Status as of last edit (2026-05-03)
+## Status as of last edit (2026-05-06)
 
-- **Pre-plugin.** No `plugin/` dir, no C# yet. Game is freshly installed
-  via XIVLauncher on a trial account; Dalamud comes for free with XL.
+- **Plugin phase 0** lives in `plugin/`. Classic-SDK csproj, targets
+  `net10.0-windows`, references Dalamud DLLs via `$(DalamudLibPath)`
+  (default `%AppData%\XIVLauncher\addon\Hooks\dev\`). One `Plugin.cs`,
+  registers `/egi`, prints a heartbeat. Builds clean. No websocket, no
+  event hooks yet — that's the next commit.
 - **Protocol drafted** in markdown + a first pass of JSON schemas.
-- **TS client + mock server exist** in `client-ts/`. Tests via vitest.
-- Current branch `fix/connection-kick-race` — recent fix: defer
-  single-inhabitant kick of an existing connection until the new
-  connection sends a valid `hello` (commit `cdb3f95`, fixes #1). Pattern
-  worth remembering: don't disturb the incumbent until the challenger
-  has proven itself.
+- **TS client + mock server** in `client-ts/`. Tests via vitest. The
+  kick-race fix (commit `378ddfd` on main) defers the single-inhabitant
+  kick until the new connection sends a valid `hello` — pattern worth
+  remembering: don't disturb the incumbent until the challenger has
+  proven itself. The plugin's eventual server-side will need to mirror
+  this behavior.
+- Toolchain on this machine: .NET 10 SDK (10.0.203), .NET 8 SDK
+  (8.0.420 — leftover from a wrong-version install, harmless), winget,
+  Dalamud dev DLLs at the default path.
 
 ## Trial-account / Dalamud caveats
 
