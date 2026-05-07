@@ -1,0 +1,13 @@
+{
+  "Name": "Egi",
+  "InternalName": "Egi",
+  "Author": "mermachine",
+  "Punchline": "Give your agent a small body in Eorzea.",
+  "Description": "A bridge that lets an AI agent perceive and (eventually) inhabit a character in FFXIV. Phase 1 is read-only perception over a localhost websocket. No combat automation, ever — the command surface is structurally incapable of expressing it.",
+  "RepoUrl": "https://github.com/mermachine/egi",
+  "ApplicableVersion": "any",
+  "Tags": ["agent", "bridge", "websocket", "perception"],
+  "CategoryTags": ["utility"],
+  "AcceptsFeedback": false,
+  "AssemblyVersion": "0.1.0.0"
+}

@@ -1,0 +1,9 @@
+# MSBuild / .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+# Local override file for DalamudLibPath etc.
+Directory.Build.props.local
