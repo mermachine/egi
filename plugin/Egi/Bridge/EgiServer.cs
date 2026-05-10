@@ -46,6 +46,24 @@ internal sealed class EgiServer : IAsyncDisposable
     public DateTime? ActiveSince => active?.ConnectedAt;
     public string? ActiveRemote => active?.RemoteEndpoint;
 
+    /// <summary>
+    /// Enqueue a wire event for the currently-connected agent, if any. Safe
+    /// to call from any thread; no-op if no agent is connected. The bounded
+    /// outbound channel is drop-oldest, so this never blocks the caller —
+    /// suitable for IFramework.Update producers that must not stall the
+    /// game thread.
+    /// </summary>
+    public void BroadcastEvent(object evt)
+    {
+        // Snapshot under the same lock that protects active assignment so
+        // we can't race against a fresh promotion mid-broadcast. The lock
+        // is held only for the reference read; the actual TryEnqueue is
+        // already non-blocking and thread-safe on its own.
+        EgiSession? session;
+        lock (activeLock) { session = active; }
+        session?.TryEnqueue(evt);
+    }
+
     public EgiServer(
         Configuration config,
         IPluginLog log,

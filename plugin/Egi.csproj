@@ -34,12 +34,30 @@
       <HintPath>$(DalamudLibPath)Dalamud.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <Reference Include="ImGui.NET">
-      <HintPath>$(DalamudLibPath)ImGui.NET.dll</HintPath>
+    <!--
+      Modern Dalamud (10.x) ships ImGui as Dalamud.Bindings.ImGui.dll, not
+      the historical ImGui.NET.dll. We don't use ImGui yet but reference it
+      anyway so the warning doesn't reappear the moment anyone adds a UI bit.
+    -->
+    <Reference Include="Dalamud.Bindings.ImGui">
+      <HintPath>$(DalamudLibPath)Dalamud.Bindings.ImGui.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="Newtonsoft.Json">
       <HintPath>$(DalamudLibPath)Newtonsoft.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!--
+      Lumina ships alongside Dalamud and exposes the Excel game-data sheets
+      we use to resolve TerritoryType ids to PlaceName, ClassJob ids to
+      Abbreviation, etc. The Sheets namespace is in Lumina.Excel.
+    -->
+    <Reference Include="Lumina">
+      <HintPath>$(DalamudLibPath)Lumina.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Lumina.Excel">
+      <HintPath>$(DalamudLibPath)Lumina.Excel.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

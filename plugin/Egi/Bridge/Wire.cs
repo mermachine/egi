@@ -106,3 +106,18 @@ internal sealed record ErrorEvent
     public string Code { get; init; } = "";
     public string Message { get; init; } = "";
 }
+
+/// <summary>
+/// The character entered a new zone (or logged in / teleported).
+/// <c>From</c> is null on the first transition the agent observes — the
+/// pump deliberately does not synthesize a "from null to here" event at
+/// connect time; the first real zone transition is the first one we fire.
+/// </summary>
+internal sealed record ZoneChangeEvent
+{
+    public string Type => "zone_change";
+    public string Timestamp { get; init; } = Wire.Now();
+    public string? From { get; init; }
+    public string To { get; init; } = "";
+    public uint TerritoryId { get; init; }
+}

@@ -3,19 +3,20 @@ using Dalamud.Game.Command;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using Egi.Bridge;
+using Egi.Perception;
 
 namespace Egi;
 
 /// <summary>
 /// Entry point for the egi Dalamud plugin.
 ///
-/// Phase 1 (this commit): bridge wired up. The plugin starts a WebSocket
-/// server bound to the configured address (loopback by default) and accepts
-/// one connected agent at a time, with the kick-race semantics from
-/// client-ts/src/mock-server.ts mirrored on the C# side. Welcome carries
-/// stub character/mode data — real values come from IClientState in the
-/// next commit, when the plugin starts emitting actual perception events.
-/// Inbound commands are logged and acked as not_implemented for now.
+/// Phase 1 (this commit): bridge wired up + first slice of perception
+/// (real character data in welcome, zone_change events on territory
+/// transitions). Subsequent commits extend the perception layer with
+/// chat, dialogue, quest, location, entity_nearby, combat_state.
+///
+/// Inbound commands are still acked as not_implemented today; the
+/// IFramework-driven dispatcher lands in the phase-2 commits.
 /// </summary>
 public sealed class Plugin : IDalamudPlugin
 {
@@ -28,13 +29,17 @@ public sealed class Plugin : IDalamudPlugin
 
     private readonly Configuration config;
     private readonly EgiServer? server;
+    private readonly PerceptionPump? perception;
     private readonly string? startupError;
 
     public Plugin(
         IDalamudPluginInterface pluginInterface,
         IChatGui chatGui,
         ICommandManager commandManager,
-        IPluginLog log)
+        IPluginLog log,
+        IClientState clientState,
+        IObjectTable objectTable,
+        IDataManager dataManager)
     {
         this.pluginInterface = pluginInterface;
         this.chatGui = chatGui;
@@ -53,11 +58,20 @@ public sealed class Plugin : IDalamudPlugin
 
         try
         {
+            // The two pieces have a one-way reference: the pump needs the server
+            // to BroadcastEvent into, and the server pulls character data via a
+            // closure over `this.perception`. We build the server first with a
+            // lambda that reads `this.perception` lazily (it'll be non-null
+            // before the lambda is invoked, because Start() comes after the
+            // pump's construction below), then build the pump pointing at the
+            // server, then Start.
             this.server = new EgiServer(
                 config,
                 log,
-                characterProvider: StubCharacter,
+                characterProvider: () => this.perception?.CharacterSnapshot ?? StubCharacter(),
                 modeProvider: () => "solo");
+
+            this.perception = new PerceptionPump(clientState, objectTable, dataManager, log, this.server);
             this.server.Start();
             this.chatGui.Print($"[egi] online — bridge listening on {server.BoundAddress} " +
                 $"(auth: {(server.AuthEnabled ? "enabled" : "disabled")}).");
@@ -66,6 +80,8 @@ public sealed class Plugin : IDalamudPlugin
         {
             this.startupError = ex.Message;
             this.server = null;
+            this.perception?.Dispose();
+            this.perception = null;
             this.log.Error(ex, "egi: bridge failed to start");
             this.chatGui.PrintError($"[egi] bridge failed to start: {ex.Message}");
         }
@@ -75,8 +91,9 @@ public sealed class Plugin : IDalamudPlugin
     {
         try
         {
-            // Bounded shutdown: EgiServer/EgiSession both use grace timeouts so
-            // this won't block the game's plugin-unload path indefinitely.
+            // Tear down the perception pump first so it stops feeding the
+            // bridge; then close the bridge bounded by its own grace timeout.
+            this.perception?.Dispose();
             this.server?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
         }
         catch (Exception ex)
@@ -124,20 +141,26 @@ public sealed class Plugin : IDalamudPlugin
         {
             this.chatGui.Print("[egi] no agent connected.");
         }
+
+        var snap = this.perception?.CharacterSnapshot;
+        if (snap != null)
+        {
+            this.chatGui.Print(
+                $"[egi] character: {snap.Name} / {snap.World} / {snap.DataCenter} / {snap.Job} / lv{snap.Level}");
+        }
     }
 
     /// <summary>
-    /// Stub character data for phase 1. Real values come from IClientState in
-    /// the perception commit; sending placeholders now keeps this PR focused
-    /// on the wire layer. Documented in protocol/events.md as the welcome
-    /// payload shape.
+    /// Last-resort character data if the perception pump never came up. Should
+    /// not be reached in normal operation; the pump's PlaceholderCharacter
+    /// handles the "not logged in" path more gracefully.
     /// </summary>
     private static Character StubCharacter() => new()
     {
-        Name = "Egi'ko Tia",
-        World = "Sargatanas",
-        DataCenter = "Aether",
-        Job = "ACN",
-        Level = 1,
+        Name = "(bridge starting)",
+        World = "",
+        DataCenter = "",
+        Job = "",
+        Level = 0,
     };
 }
