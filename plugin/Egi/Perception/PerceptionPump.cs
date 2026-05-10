@@ -1,6 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.Numerics;
 using System.Threading;
 using Dalamud.Game.Chat;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.Objects.Enums;
+using Dalamud.Game.ClientState.Objects.SubKinds;
+using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Game.Text;
 using Dalamud.Plugin.Services;
 using Egi.Bridge;
@@ -31,6 +37,8 @@ internal sealed class PerceptionPump : IDisposable
     private readonly IObjectTable objectTable;
     private readonly IDataManager dataManager;
     private readonly IChatGui chatGui;
+    private readonly IFramework framework;
+    private readonly ICondition condition;
     private readonly IPluginLog log;
     private readonly EgiServer server;
 
@@ -38,6 +46,31 @@ internal sealed class PerceptionPump : IDisposable
     private string lastZoneName = "";
     private uint lastTerritoryId;
     private int disposed;
+
+    // --- world-perception throttle state (framework-thread only) ---
+
+    /// <summary>Cap on entity_nearby payload size so flood zones don't bloat agent context.</summary>
+    public const int MaxNearbyEntities = 30;
+
+    private static readonly TimeSpan LocationCadence = TimeSpan.FromSeconds(5);
+    private const float LocationDistanceThreshold = 20f;
+
+    private static readonly TimeSpan EntityNearbyCadence = TimeSpan.FromSeconds(3);
+    private const float EntityNearbyMaxDistance = 50f;
+
+    /// <summary>Cadence for hp_changed during combat, plus a delta gate to suppress noise.</summary>
+    private static readonly TimeSpan HpEmitCadence = TimeSpan.FromSeconds(1);
+    private const int HpEmitPercentDelta = 5;
+
+    private DateTime lastLocationEmit = DateTime.MinValue;
+    private Vector3? lastLocationPosition;
+
+    private DateTime lastEntityNearbyEmit = DateTime.MinValue;
+
+    private DateTime lastHpEmit = DateTime.MinValue;
+    private int lastHpPercentSent = -1;
+
+    private bool inCombatCached;
 
     private static readonly Character PlaceholderCharacter = new()
     {
@@ -53,6 +86,8 @@ internal sealed class PerceptionPump : IDisposable
         IObjectTable objectTable,
         IDataManager dataManager,
         IChatGui chatGui,
+        IFramework framework,
+        ICondition condition,
         IPluginLog log,
         EgiServer server)
     {
@@ -60,6 +95,8 @@ internal sealed class PerceptionPump : IDisposable
         this.objectTable = objectTable;
         this.dataManager = dataManager;
         this.chatGui = chatGui;
+        this.framework = framework;
+        this.condition = condition;
         this.log = log;
         this.server = server;
 
@@ -72,6 +109,7 @@ internal sealed class PerceptionPump : IDisposable
             RefreshCharacterSnapshot();
             BootstrapZone(clientState.TerritoryType);
         }
+        inCombatCached = condition[ConditionFlag.InCombat];
 
         clientState.Login += OnLogin;
         clientState.Logout += OnLogout;
@@ -79,6 +117,8 @@ internal sealed class PerceptionPump : IDisposable
         clientState.LevelChanged += OnLevelChanged;
         clientState.TerritoryChanged += OnTerritoryChanged;
         chatGui.ChatMessage += OnChatMessage;
+        condition.ConditionChange += OnConditionChange;
+        framework.Update += OnFrameworkUpdate;
     }
 
     /// <summary>
@@ -99,6 +139,8 @@ internal sealed class PerceptionPump : IDisposable
         clientState.LevelChanged -= OnLevelChanged;
         clientState.TerritoryChanged -= OnTerritoryChanged;
         chatGui.ChatMessage -= OnChatMessage;
+        condition.ConditionChange -= OnConditionChange;
+        framework.Update -= OnFrameworkUpdate;
     }
 
     // --- Dalamud event handlers (all run on the framework thread) ---
@@ -262,4 +304,172 @@ internal sealed class PerceptionPump : IDisposable
     // has its own payload-walking surface that's distinct from the legacy
     // Dalamud SeString.Payloads; needs a focused look. The protocol
     // already allows world=null, so we ship without it.
+
+    // --- combat state ---
+
+    private void OnConditionChange(ConditionFlag flag, bool value)
+    {
+        if (flag != ConditionFlag.InCombat) return;
+        if (value == inCombatCached) return; // Dalamud's contract is "actual changes only" but be defensive.
+        inCombatCached = value;
+        server.BroadcastEvent(new CombatStateEvent { InCombat = value });
+
+        if (!value)
+        {
+            // Combat ended — reset the HP throttle so a fresh future combat
+            // emits its first hp_changed without being suppressed by a
+            // stale "we just sent X% recently" gate.
+            lastHpPercentSent = -1;
+            lastHpEmit = DateTime.MinValue;
+        }
+    }
+
+    // --- framework tick: location, entity_nearby, hp_changed ---
+
+    private void OnFrameworkUpdate(IFramework fw)
+    {
+        // Defensive: any throw here would propagate into Dalamud's update
+        // loop. Catch and log so a bug in perception can't take the game
+        // thread down with it.
+        try
+        {
+            TickLocationAndEntities();
+            TickHp();
+        }
+        catch (Exception ex)
+        {
+            log.Error(ex, "egi: perception tick threw");
+        }
+    }
+
+    private void TickLocationAndEntities()
+    {
+        var player = objectTable.LocalPlayer;
+        if (player == null) return; // not logged in / between zones
+
+        var now = DateTime.UtcNow;
+        var pos = player.Position;
+
+        var movedFar = lastLocationPosition is null
+            || Vector3.Distance(lastLocationPosition.Value, pos) >= LocationDistanceThreshold;
+        var dueByTime = (now - lastLocationEmit) >= LocationCadence;
+
+        if (movedFar || dueByTime)
+        {
+            server.BroadcastEvent(new LocationEvent
+            {
+                X = pos.X,
+                Y = pos.Y,
+                Z = pos.Z,
+                Heading = player.Rotation,
+                Zone = lastZoneName,
+            });
+            lastLocationEmit = now;
+            lastLocationPosition = pos;
+        }
+
+        if ((now - lastEntityNearbyEmit) >= EntityNearbyCadence)
+        {
+            EmitEntityNearby(player, pos);
+            lastEntityNearbyEmit = now;
+        }
+    }
+
+    private void EmitEntityNearby(IPlayerCharacter player, Vector3 playerPos)
+    {
+        // Walk the full object table once, filter to "things the agent
+        // would notice in their immediate vicinity," sort by distance,
+        // cap at MaxNearbyEntities. Keeps payload bounded in busy zones
+        // (a Lominsa aetheryte plaza has hundreds of objects in range).
+        var collected = new List<NearbyEntity>(64);
+        for (var i = 0; i < objectTable.Length; i++)
+        {
+            var obj = objectTable[i];
+            if (obj == null) continue;
+            if (obj.EntityId == player.EntityId) continue; // skip self
+
+            var kind = MapObjectKind(obj);
+            if (kind == null) continue; // not a thing the agent perceives as an entity
+
+            var distance = Vector3.Distance(playerPos, obj.Position);
+            if (distance > EntityNearbyMaxDistance) continue;
+
+            var entity = new NearbyEntity
+            {
+                Id = obj.EntityId.ToString(),
+                Kind = kind,
+                Name = obj.Name.TextValue,
+                Level = obj is ICharacter ch ? ch.Level : 0,
+                Hostile = IsHostile(obj),
+                Distance = distance,
+            };
+            collected.Add(entity);
+        }
+
+        collected.Sort(static (a, b) => a.Distance.CompareTo(b.Distance));
+        var capped = collected.Count > MaxNearbyEntities
+            ? collected.GetRange(0, MaxNearbyEntities)
+            : collected;
+
+        server.BroadcastEvent(new EntityNearbyEvent
+        {
+            Entities = capped.ToArray(),
+        });
+    }
+
+    private void TickHp()
+    {
+        if (!inCombatCached) return; // hp_changed is combat-only by spec
+
+        var player = objectTable.LocalPlayer;
+        if (player == null) return;
+
+        var now = DateTime.UtcNow;
+        if ((now - lastHpEmit) < HpEmitCadence) return;
+
+        var maxHp = player.MaxHp;
+        if (maxHp == 0) return;
+        var pct = (int)Math.Clamp(100L * player.CurrentHp / maxHp, 0L, 100L);
+
+        // Suppress chatter: only emit if the percentage moved enough OR
+        // we haven't sent anything yet this combat.
+        if (lastHpPercentSent >= 0 && Math.Abs(pct - lastHpPercentSent) < HpEmitPercentDelta) return;
+
+        server.BroadcastEvent(new HpChangedEvent
+        {
+            HpPercent = pct,
+            InCombat = true,
+        });
+        lastHpEmit = now;
+        lastHpPercentSent = pct;
+    }
+
+    /// <summary>
+    /// Map a game ObjectKind to one of the protocol's entity kinds, or
+    /// return null to drop. We deliberately filter the long tail —
+    /// mounts, minions, ornaments, areas, cards — so the agent's
+    /// perception doesn't fill with chocobo trails and player minions.
+    /// </summary>
+    private static string? MapObjectKind(IGameObject obj) => obj.ObjectKind switch
+    {
+        ObjectKind.Pc => "player",
+        ObjectKind.BattleNpc => "monster",
+        ObjectKind.EventNpc or ObjectKind.Retainer => "npc",
+        ObjectKind.EventObj or ObjectKind.Treasure or ObjectKind.Aetheryte => "object",
+        _ => null,
+    };
+
+    /// <summary>
+    /// Hostility heuristic. v1: a character with the Hostile StatusFlag
+    /// is hostile (the same flag the game uses for the red-bracket UI
+    /// treatment); for non-characters it's always false. Players in PvP
+    /// zones aren't flagged hostile here — solo_mode refuses PvP zones
+    /// entirely (per the explicitly-excluded list in commands.md), so
+    /// the distinction would be cosmetic at best.
+    /// </summary>
+    private static bool IsHostile(IGameObject obj)
+    {
+        if (obj is not ICharacter ch) return false;
+        return (ch.StatusFlags & StatusFlags.Hostile) != 0;
+    }
 }

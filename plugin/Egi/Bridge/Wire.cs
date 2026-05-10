@@ -141,3 +141,65 @@ internal sealed record ChatEvent
     public string? World { get; init; }
     public string Text { get; init; } = "";
 }
+
+/// <summary>
+/// Throttled position update. Default cadence: every ~5s or on
+/// significant movement (>20m). The agent doesn't need a 60Hz feed; it
+/// needs a sense of place.
+/// </summary>
+internal sealed record LocationEvent
+{
+    public string Type => "location";
+    public string Timestamp { get; init; } = Wire.Now();
+    public float X { get; init; }
+    public float Y { get; init; }
+    public float Z { get; init; }
+    public float Heading { get; init; }
+    public string Zone { get; init; } = "";
+}
+
+/// <summary>One entity in an <see cref="EntityNearbyEvent"/>.</summary>
+internal sealed record NearbyEntity
+{
+    /// <summary>Entity id as decimal string (game uses uint64; JSON safety).</summary>
+    public string Id { get; init; } = "";
+    /// <summary>"monster" | "npc" | "player" | "object".</summary>
+    public string Kind { get; init; } = "";
+    public string Name { get; init; } = "";
+    public int Level { get; init; }
+    public bool Hostile { get; init; }
+    public float Distance { get; init; }
+}
+
+/// <summary>
+/// Periodic snapshot of nearby entities. Crucial for the safety gate —
+/// this is how solo_mode notices when something hostile is in range.
+/// Capped at <see cref="PerceptionPump.MaxNearbyEntities"/> to bound
+/// agent-side context cost; closer entities win when the cap bites.
+/// </summary>
+internal sealed record EntityNearbyEvent
+{
+    public string Type => "entity_nearby";
+    public string Timestamp { get; init; } = Wire.Now();
+    public NearbyEntity[] Entities { get; init; } = Array.Empty<NearbyEntity>();
+}
+
+/// <summary>Combat began or ended.</summary>
+internal sealed record CombatStateEvent
+{
+    public string Type => "combat_state";
+    public string Timestamp { get; init; } = Wire.Now();
+    public bool InCombat { get; init; }
+}
+
+/// <summary>
+/// Throttled HP update during combat (so the agent has some sense of
+/// what's going on, even though they can't act on it).
+/// </summary>
+internal sealed record HpChangedEvent
+{
+    public string Type => "hp_changed";
+    public string Timestamp { get; init; } = Wire.Now();
+    public int HpPercent { get; init; }
+    public bool InCombat { get; init; }
+}

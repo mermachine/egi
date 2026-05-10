@@ -39,7 +39,9 @@ public sealed class Plugin : IDalamudPlugin
         IPluginLog log,
         IClientState clientState,
         IObjectTable objectTable,
-        IDataManager dataManager)
+        IDataManager dataManager,
+        IFramework framework,
+        ICondition condition)
     {
         this.pluginInterface = pluginInterface;
         this.chatGui = chatGui;
@@ -71,7 +73,8 @@ public sealed class Plugin : IDalamudPlugin
                 characterProvider: () => this.perception?.CharacterSnapshot ?? StubCharacter(),
                 modeProvider: () => "solo");
 
-            this.perception = new PerceptionPump(clientState, objectTable, dataManager, chatGui, log, this.server);
+            this.perception = new PerceptionPump(
+                clientState, objectTable, dataManager, chatGui, framework, condition, log, this.server);
             this.server.Start();
             this.chatGui.Print($"[egi] online — bridge listening on {server.BoundAddress} " +
                 $"(auth: {(server.AuthEnabled ? "enabled" : "disabled")}).");
