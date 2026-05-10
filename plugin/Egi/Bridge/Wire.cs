@@ -121,3 +121,23 @@ internal sealed record ZoneChangeEvent
     public string To { get; init; } = "";
     public uint TerritoryId { get; init; }
 }
+
+/// <summary>
+/// A chat message visible to the character. <c>World</c> is populated only
+/// when the sender SeString carries a PlayerPayload (typical for
+/// cross-world senders); same-world senders leave it null.
+///
+/// We deliberately do NOT forward every XivChatType — combat log entries,
+/// loot rolls, system noise, etc. are filtered out at the producer so
+/// that the agent's perception channel stays narrative-rate. See
+/// PerceptionPump.MapChannel for the allow-list.
+/// </summary>
+internal sealed record ChatEvent
+{
+    public string Type => "chat";
+    public string Timestamp { get; init; } = Wire.Now();
+    public string Channel { get; init; } = "";
+    public string Sender { get; init; } = "";
+    public string? World { get; init; }
+    public string Text { get; init; } = "";
+}

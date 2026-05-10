@@ -71,7 +71,7 @@ public sealed class Plugin : IDalamudPlugin
                 characterProvider: () => this.perception?.CharacterSnapshot ?? StubCharacter(),
                 modeProvider: () => "solo");
 
-            this.perception = new PerceptionPump(clientState, objectTable, dataManager, log, this.server);
+            this.perception = new PerceptionPump(clientState, objectTable, dataManager, chatGui, log, this.server);
             this.server.Start();
             this.chatGui.Print($"[egi] online — bridge listening on {server.BoundAddress} " +
                 $"(auth: {(server.AuthEnabled ? "enabled" : "disabled")}).");
