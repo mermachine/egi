@@ -1,0 +1,374 @@
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Net;
+using System.Net.WebSockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Dalamud.Plugin.Services;
+using Newtonsoft.Json.Linq;
+
+namespace Egi.Bridge;
+
+/// <summary>
+/// The server end of the bridge: HttpListener-based WebSocket accept loop,
+/// handshake state machine, single-inhabitant kick-race semantics.
+///
+/// Mirrors client-ts/src/mock-server.ts deliberately: same close codes, same
+/// "do not disturb the incumbent until the challenger sends a valid hello"
+/// pattern that fixes #1. The TS file is the canonical reference; if the
+/// behavior of the two ever drifts, the TS version is right.
+/// </summary>
+internal sealed class EgiServer : IAsyncDisposable
+{
+    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan AcceptLoopShutdownGrace = TimeSpan.FromSeconds(2);
+
+    private readonly Configuration config;
+    private readonly IPluginLog log;
+    private readonly Func<Character> characterProvider;
+    private readonly Func<string> modeProvider;
+
+    private readonly ConcurrentDictionary<WebSocket, byte> pending = new();
+    private readonly object activeLock = new();
+    private EgiSession? active;
+
+    private HttpListener? listener;
+    private CancellationTokenSource? cts;
+    private Task? acceptLoop;
+    private int disposed;
+
+    public bool IsListening => listener?.IsListening == true;
+    public string BoundAddress => $"{config.BindAddress}:{config.Port}";
+    public bool AuthEnabled => !string.IsNullOrEmpty(config.Secret);
+    public bool HasActiveAgent => active != null;
+    public DateTime? ActiveSince => active?.ConnectedAt;
+    public string? ActiveRemote => active?.RemoteEndpoint;
+
+    public EgiServer(
+        Configuration config,
+        IPluginLog log,
+        Func<Character> characterProvider,
+        Func<string> modeProvider)
+    {
+        this.config = config;
+        this.log = log;
+        this.characterProvider = characterProvider;
+        this.modeProvider = modeProvider;
+    }
+
+    /// <summary>
+    /// Start listening. Returns synchronously (the accept loop runs in the
+    /// background). Throws if the configured address is invalid or the bind
+    /// fails — caller should surface the error to the user.
+    /// </summary>
+    public void Start()
+    {
+        if (listener != null) throw new InvalidOperationException("server already started");
+        config.ValidateOrThrow();
+
+        var prefix = $"http://{config.BindAddress}:{config.Port}/";
+        var l = new HttpListener();
+        l.Prefixes.Add(prefix);
+        try
+        {
+            l.Start();
+        }
+        catch (HttpListenerException ex) when (ex.ErrorCode == 5)
+        {
+            // Windows: non-loopback HttpListener binds require admin or a URL ACL
+            // reservation. This is the most common failure mode when someone
+            // flips BindAddress to a LAN IP for the "agent on another machine"
+            // topology — give them a useful pointer rather than a raw HRESULT.
+            var user = $"{Environment.UserDomainName}\\{Environment.UserName}";
+            throw new InvalidOperationException(
+                $"Cannot bind to {prefix}: access denied. On Windows, non-loopback " +
+                "binds need either administrator privileges or a one-time URL ACL " +
+                "reservation. From an elevated shell: " +
+                $"netsh http add urlacl url={prefix} user=\"{user}\"",
+                ex);
+        }
+
+        this.listener = l;
+        this.cts = new CancellationTokenSource();
+        this.acceptLoop = Task.Run(() => AcceptLoopAsync(cts.Token));
+
+        log.Information("egi: bridge listening on {Prefix} (auth={Auth})",
+            prefix, AuthEnabled ? "enabled" : "disabled");
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        var l = listener!;
+        while (!ct.IsCancellationRequested)
+        {
+            HttpListenerContext context;
+            try
+            {
+                context = await l.GetContextAsync().WaitAsync(ct);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (HttpListenerException) { return; }    // listener stopped
+            catch (ObjectDisposedException) { return; }  // listener disposed
+            catch (Exception ex)
+            {
+                log.Error(ex, "egi: accept loop unexpected error; continuing");
+                continue;
+            }
+
+            // Fire-and-forget handshake so a slow or hostile peer can't
+            // block the next accept.
+            _ = Task.Run(() => HandleAcceptAsync(context, ct));
+        }
+    }
+
+    private async Task HandleAcceptAsync(HttpListenerContext context, CancellationToken ct)
+    {
+        if (!context.Request.IsWebSocketRequest)
+        {
+            context.Response.StatusCode = 400;
+            try { context.Response.Close(); } catch { }
+            return;
+        }
+
+        var remote = context.Request.RemoteEndPoint?.ToString() ?? "unknown";
+        HttpListenerWebSocketContext wsCtx;
+        try
+        {
+            wsCtx = await context.AcceptWebSocketAsync(subProtocol: null);
+        }
+        catch (Exception ex)
+        {
+            log.Warning(ex, "egi: failed to accept websocket from {Remote}", remote);
+            return;
+        }
+
+        var ws = wsCtx.WebSocket;
+        pending.TryAdd(ws, 0);
+        var promoted = false;
+
+        try
+        {
+            using var hsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            hsCts.CancelAfter(HandshakeTimeout);
+
+            promoted = await DoHandshakeAsync(ws, remote, hsCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // Either parent cancellation or handshake-timeout. From the peer's
+            // perspective, treating both as "handshake timeout" is honest enough.
+            try
+            {
+                await ws.CloseAsync(CloseCodes.HandshakeTimeout, "handshake timeout", CancellationToken.None);
+            }
+            catch { }
+        }
+        catch (Exception ex)
+        {
+            log.Warning(ex, "egi: handshake error from {Remote}", remote);
+        }
+        finally
+        {
+            pending.TryRemove(ws, out _);
+            // If we didn't promote, the EgiSession never took ownership and we
+            // own teardown here. If we did, the session owns it.
+            if (!promoted)
+            {
+                try { ws.Dispose(); } catch { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Receive one frame, validate it as a hello, and on success promote
+    /// this socket to the active session (displacing any incumbent).
+    /// Returns true if the socket was promoted (caller relinquishes
+    /// ownership), false if the handshake failed (caller disposes).
+    /// </summary>
+    private async Task<bool> DoHandshakeAsync(WebSocket ws, string remote, CancellationToken ct)
+    {
+        var buffer = new byte[8 * 1024];
+        var assembled = new MemoryStream();
+        WebSocketReceiveResult result;
+        do
+        {
+            result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
+            if (result.MessageType == WebSocketMessageType.Close)
+            {
+                // Peer closed before sending hello. Nothing to do.
+                return false;
+            }
+            assembled.Write(buffer, 0, result.Count);
+        } while (!result.EndOfMessage);
+
+        if (result.MessageType != WebSocketMessageType.Text)
+        {
+            await ws.CloseAsync(CloseCodes.ExpectedHello, "expected text hello", ct);
+            return false;
+        }
+
+        var text = Encoding.UTF8.GetString(assembled.GetBuffer(), 0, (int)assembled.Length);
+
+        HelloCommand? hello;
+        try
+        {
+            hello = Wire.Deserialize<HelloCommand>(text);
+        }
+        catch
+        {
+            await ws.CloseAsync(CloseCodes.ExpectedHello, "expected hello (malformed JSON)", ct);
+            return false;
+        }
+
+        if (hello == null || hello.Type != "hello")
+        {
+            await ws.CloseAsync(CloseCodes.ExpectedHello, "expected hello as first message", ct);
+            return false;
+        }
+
+        if (AuthEnabled && hello.Secret != config.Secret)
+        {
+            await ws.CloseAsync(CloseCodes.Unauthorized, "unauthorized", ct);
+            log.Warning("egi: rejected hello from {Remote} (bad or missing secret)", remote);
+            return false;
+        }
+
+        if (hello.ProtocolVersion > Wire.ProtocolVersion)
+        {
+            await ws.CloseAsync(
+                CloseCodes.UnsupportedVersion,
+                $"unsupported protocolVersion {hello.ProtocolVersion} (server speaks {Wire.ProtocolVersion})",
+                ct);
+            return false;
+        }
+
+        // Valid hello. Promote — only NOW do we displace any incumbent
+        // (the kick-race fix from #1).
+        EgiSession? incumbent;
+        EgiSession session;
+        lock (activeLock)
+        {
+            incumbent = active;
+            session = new EgiSession(ws, remote, OnInboundCommand, log, cts!.Token);
+            active = session;
+        }
+
+        if (incumbent != null)
+        {
+            log.Information(
+                "egi: replacing incumbent agent at {OldRemote} with new agent at {NewRemote}",
+                incumbent.RemoteEndpoint, remote);
+            await incumbent.CloseAsync(CloseCodes.Replaced, "replaced", CancellationToken.None);
+            // The incumbent's completion-watcher (registered when it was promoted)
+            // will dispose it once its loops exit; we don't await here.
+        }
+
+        log.Information("egi: agent connected from {Remote} (protocolVersion={Version})",
+            remote, hello.ProtocolVersion);
+
+        // Send welcome. Stub character/mode for phase 1; real values come from
+        // IClientState in the perception commit.
+        var welcome = new WelcomeEvent
+        {
+            Character = characterProvider(),
+            Mode = modeProvider(),
+        };
+        session.TryEnqueue(welcome);
+
+        // Watch for session completion to clear `active` and dispose. Fire-and-forget
+        // is fine: the task only references the session and outer logger.
+        _ = Task.Run(async () =>
+        {
+            try { await session.Completion; } catch { }
+            lock (activeLock)
+            {
+                if (ReferenceEquals(active, session)) active = null;
+            }
+            try { await session.DisposeAsync(); } catch { }
+            log.Information("egi: agent at {Remote} disconnected", remote);
+        });
+
+        return true;
+    }
+
+    /// <summary>
+    /// Inbound handler invoked from the recv loop. Phase 1: log and ack
+    /// every non-hello with status="rejected", code="not_implemented".
+    /// No game-state access here — that lives behind IFramework.Update
+    /// in a later commit.
+    /// </summary>
+    private void OnInboundCommand(EgiSession session, JObject command)
+    {
+        var type = (string?)command["type"] ?? "";
+        var id = (string?)command["id"] ?? "";
+
+        if (type == "hello")
+        {
+            // Spec violation: hello after handshake. Surface but don't kill —
+            // the agent may have a recoverable bug.
+            log.Warning("egi: received duplicate hello after handshake from {Remote}",
+                session.RemoteEndpoint);
+            return;
+        }
+
+        log.Information("egi: received command type={Type} id={Id} (not yet implemented)", type, id);
+        session.TryEnqueue(new CommandAckEvent
+        {
+            CommandId = id,
+            Status = "rejected",
+            Code = "not_implemented",
+            Detail = $"command type \"{type}\" is not yet handled by this build",
+        });
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+
+        try { cts?.Cancel(); } catch { }
+
+        // Stop the listener — this unblocks any pending GetContextAsync.
+        try { listener?.Stop(); } catch { }
+        try { listener?.Close(); } catch { }
+
+        // Wait for accept loop to drain (bounded).
+        if (acceptLoop != null)
+        {
+            try
+            {
+                await Task.WhenAny(acceptLoop, Task.Delay(AcceptLoopShutdownGrace));
+            }
+            catch { }
+        }
+
+        // Close the active session if any.
+        EgiSession? a;
+        lock (activeLock) { a = active; active = null; }
+        if (a != null)
+        {
+            try
+            {
+                await a.CloseAsync(WebSocketCloseStatus.NormalClosure, "shutting down", CancellationToken.None);
+            }
+            catch { }
+            try { await a.DisposeAsync(); } catch { }
+        }
+
+        // Tear down any sockets still in handshake.
+        foreach (var ws in pending.Keys)
+        {
+            try
+            {
+                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "shutting down", CancellationToken.None);
+            }
+            catch { }
+            try { ws.Dispose(); } catch { }
+        }
+        pending.Clear();
+
+        try { cts?.Dispose(); } catch { }
+        log.Information("egi: bridge stopped");
+    }
+}
