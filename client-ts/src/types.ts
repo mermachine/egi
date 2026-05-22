@@ -89,18 +89,31 @@ export interface EntityNearbyEvent extends BaseEvent {
   entities: Entity[];
 }
 
+/** One speaker's contiguous turn within a dialogue scene block or cutscene chunk. */
+export interface DialogueLine {
+  /** null for unattributed narration / on-screen text. */
+  speaker: string | null;
+  text: string;
+}
+
 export interface DialogueEvent extends BaseEvent {
   type: "dialogue";
-  speaker: string;
-  text: string;
-  /** Present only when player must select a response. */
+  /** Quest/event name when the plugin can resolve it, else null. */
+  scene: string | null;
+  /** Scene block: contiguous lines of one conversation, same-speaker entries concatenated. */
+  lines: DialogueLine[];
+  /** Present only when the block paused for a player choice. */
   options?: DialogueOption[];
 }
 
 export interface CutsceneEvent extends BaseEvent {
   type: "cutscene";
-  speaker: string | null;
-  text: string;
+  /** A token-budgeted chunk of the cutscene; same-speaker lines concatenated. */
+  lines: DialogueLine[];
+  /** Zero-based index of this chunk within the cutscene. */
+  chunk: number;
+  /** True when further chunks of this same cutscene will follow. */
+  more: boolean;
   skippable: boolean;
 }
 
@@ -136,6 +149,22 @@ export interface HpChangedEvent extends BaseEvent {
   type: "hp_changed";
   hpPercent: number;
   inCombat: boolean;
+}
+
+/** The threat that triggered a DangerEvent. */
+export interface Threat {
+  name: string;
+  kind: "monster" | "npc" | "player" | "object";
+  distance: number;
+  hostile: boolean;
+}
+
+export interface DangerEvent extends BaseEvent {
+  type: "danger";
+  reason: "hostile_in_range" | "combat_started" | "low_hp";
+  threat: Threat | null;
+  /** "alert" today (warning only); "fleeing" once the movement layer can auto-retreat. */
+  response: "alert" | "fleeing";
 }
 
 export interface InventoryChangeEvent extends BaseEvent {
@@ -185,6 +214,7 @@ export type EgiEvent =
   | EmoteReceivedEvent
   | CombatStateEvent
   | HpChangedEvent
+  | DangerEvent
   | InventoryChangeEvent
   | CurrencyChangeEvent
   | HousingEvent

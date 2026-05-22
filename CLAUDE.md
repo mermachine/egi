@@ -25,7 +25,38 @@ egi/
 └── docs/          # research-notes.md, etc.
 ```
 
-## Status as of last edit (2026-05-10)
+## Status as of last edit (2026-05-22)
+
+**Latest session (2026-05-22) — narrative core landed + validated live.**
+All of the below is **uncommitted** in the working tree (~8 files) on branch
+`feature/phase2-commands`; committing it is the natural first step next session.
+
+- **New perception producers** (`Perception/PerceptionPump.cs`, `Bridge/Wire.cs`):
+  - `dialogue` + `cutscene`: sourced from the `NPCDialogue` chat channel, routed
+    cutscene-vs-dialogue by the cutscene `ConditionFlag`, accumulated into **scene
+    blocks** (one event per conversation; cutscenes flushed in ~500-token chunks,
+    never per-line). **Confirmed working on the live game** — so the
+    FFXIVClientStructs Talk-addon rewrite is NOT urgent; it's only needed for
+    dialogue *options* and `quest_update`.
+  - `danger`: the "RUN AWAY" reflex, solo-mode only — fires on `combat_started`,
+    `hostile_in_range`, `low_hp`. `response:"alert"` today; `"fleeing"` (+ a flee
+    destination) arrives with the movement layer. **Untested** — the trial char
+    can't reach hostiles yet.
+  - `location` / `entity_nearby`: now **ambient status, emitted on-change only**
+    (location on movement, entity on set-change), suppressed during cutscenes.
+    Idle = silence (was ~32 events/min). The consumer-side semi-ephemeral status
+    assembly (snapshot stapled to the turn, retained on significant change) is
+    *designed* in `events.md` but not built in the runner yet.
+  - Fixed a **"not on main thread" crash** on reload-while-logged-in: initial
+    game-state reads deferred to the first framework tick (`EnsureBootstrapped`).
+- **Live-test tap**: `client-ts/scripts/capture.mjs` pretty-prints the event
+  stream and auto-reconnects across plugin reloads. This is how the above was
+  validated (game on this Windows box, plugin as a dev plugin, loopback/no-secret).
+- **Deferred (need FFXIVClientStructs)**: `quest_update` producer, dialogue
+  `options`, `emote_received` — records + seams exist in `Wire.cs`, producers don't.
+- **`examples/agent-runner/`** still a draft; `formatter.ts` updated to the new shapes.
+
+### Phase 1 baseline (earlier)
 
 - **Plugin phase 1** in `plugin/`. WebSocket bridge wired up.
   - `Bridge/EgiServer.cs`: `HttpListener` accept loop, fire-and-forget
@@ -45,11 +76,11 @@ egi/
   - `/egi status` reports bind address, auth state, connected agent +
     uptime. Startup failures (port in use, URL-ACL denied) surface
     through chat, not crashes.
-  - Welcome carries **stub** character data (`Egi'ko Tia / Sargatanas /
-    Aether / ACN / 1`). Real values from `IClientState` come with the
-    perception commit. Inbound commands log + ack `not_implemented`
-    today; the recv-loop boundary is structured so growing an
-    `IFramework.Update`-fed inbound channel is additive, not a refactor.
+  - Welcome now carries **real** character data from `IClientState`
+    (validated live: `Sho Tani / Leviathan / Primal / ACN / 1`). Inbound
+    commands still log + ack `not_implemented`; the recv-loop boundary is
+    structured so growing an `IFramework.Update`-fed inbound channel is
+    additive, not a refactor.
 - **Protocol drafted** in markdown + a first pass of JSON schemas.
 - **TS client + mock server** in `client-ts/`. Tests via vitest. The
   kick-race fix (commit `378ddfd` on main) defers the single-inhabitant
@@ -96,6 +127,13 @@ cd plugin
 dotnet build           # output: plugin/bin/Debug/Egi.dll + Egi.json
                        # Dalamud loads it if installed as a dev plugin
                        # (point XIVLauncher's dev-plugin path at plugin/bin/Debug/)
+                       # NOTE: bare `dotnet` can resolve to a broken muxer on this
+                       # box — use the full path: "C:\Program Files\dotnet\dotnet.exe"
+
+# Live event tap (game must be running with the dev plugin loaded)
+cd client-ts
+node scripts/capture.mjs   # taps ws://127.0.0.1:7654, pretty-prints the stream,
+                           # auto-reconnects across plugin reloads
 ```
 
 Develop on Windows, runtime works on Mac via XIV-on-Mac. The bridge is

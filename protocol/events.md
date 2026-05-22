@@ -87,33 +87,70 @@ is how `solo_mode` notices when something hostile is in range.
 ## Dialogue & narrative
 
 ### `dialogue`
-NPC dialogue line shown in the Talk window.
+A **scene block** of NPC dialogue from the Talk window — not a single
+line. The plugin accumulates the contiguous lines of one conversation and
+emits them as a single event, waking the agent *once*, at a natural break:
+
+- **a decision point** — the conversation reached a player choice, so
+  `options` is present and the agent responds with `menu_select`; or
+- **scene end** — the Talk window closed, so `options` is absent.
+
+This is the turn-based-RPG shape: the agent reads a page of story and then
+acts, rather than being pinged on every click-to-advance. Adjacent lines
+from the same speaker are concatenated into one entry; `lines` preserves
+speaking order.
+
 ```json
 {
   "type": "dialogue",
   "timestamp": "...",
-  "speaker": "Tataru",
-  "text": "Welcome back! How was your day?",
+  "scene": "Close to Home" | null,
+  "lines": [
+    { "speaker": "Tataru", "text": "Welcome back! How was your day?" },
+    { "speaker": "Tataru", "text": "...You look exhausted." }
+  ],
   "options": [
     { "index": 0, "text": "It was good." },
     { "index": 1, "text": "Don't ask." }
   ]
 }
 ```
-`options` is present only when the player must select a response; absent
-otherwise. The agent acts on options via the `menu_select` command.
+
+`options` present ⇒ the block paused for a choice; absent ⇒ the scene
+ended. `scene` is the quest/event name when the plugin can resolve it,
+else null.
+
+> **Open question (producer side, not wire side).** In phase-1 read-only,
+> a *human* advances the Talk window and the plugin just batches what
+> scrolls past. For an autonomous agent, the pages have to be advanced by
+> *something* — an `advance` / re-`interact` command in the phase-2
+> surface. We're spec'ing the event shape now; the advance mechanism is a
+> command-layer decision for later. (This whole shape serves celty's
+> turn-based framing — see Notes.)
 
 ### `cutscene`
-A cutscene fired. Text chunks arrive as they appear on screen.
+A cutscene fired. Cutscenes can be enormous, so they're delivered as
+**token-budgeted chunks** rather than line-by-line or all-at-once: the
+plugin accumulates lines and flushes a chunk when it nears a soft token
+cap (default ~500 tokens, configurable) or the cutscene ends. The agent
+reads chunks like the pages of a book.
 ```json
 {
   "type": "cutscene",
   "timestamp": "...",
-  "speaker": "Y'shtola" | null,
-  "text": "...",
+  "lines": [
+    { "speaker": "Y'shtola", "text": "..." },
+    { "speaker": null, "text": "...narration with no attributed speaker..." }
+  ],
+  "chunk": 0,
+  "more": true,
   "skippable": true
 }
 ```
+`chunk` is the zero-based index of this chunk within the cutscene; `more`
+is true when further chunks will follow. `speaker: null` is narration or
+on-screen text with no attributed speaker. `skippable` reflects whether
+the game allows skipping (a phase-2 `skip` command may act on it later).
 
 ### `quest_update`
 Quest state changed.
@@ -157,7 +194,7 @@ Someone emoted at the character.
 }
 ```
 
-## Combat (perception only — no combat actions exposed)
+## Combat & danger (perception only — no combat actions exposed)
 
 ### `combat_state`
 Combat began or ended. The safety gate uses this; the agent can react
@@ -177,6 +214,36 @@ what's going on, even though they can't act on it).
   "inCombat": true
 }
 ```
+
+### `danger`
+**High-priority.** The plugin detected a threat to the body — a hostile
+entity entered attack range, or combat started while in `solo_mode`. This
+is the event celty's notes call *RUN AWAY*: rather than narrating an
+attack and waiting on a latency-bound agent to react, the plugin owns the
+reflex.
+```json
+{
+  "type": "danger",
+  "timestamp": "...",
+  "reason": "hostile_in_range" | "combat_started" | "low_hp",
+  "threat": {
+    "name": "Wharf Rat",
+    "kind": "monster",
+    "distance": 8.2,
+    "hostile": true
+  } | null,
+  "response": "alert" | "fleeing"
+}
+```
+`response` encodes how much the plugin can actually *do* about it:
+- `"alert"` — the plugin is only warning the agent. There's no movement
+  layer yet, so it can't retreat the body. **This is what ships now.**
+- `"fleeing"` — the plugin is actively auto-retreating the character to
+  safety. Lands once the movement layer (vnavmesh) exists; spec'd now so
+  the event shape doesn't change when the behavior arrives.
+
+On `danger`, the agent's honest options stay narrative (be afraid, narrate
+it) plus, in `coop_mode`, waiting for the human to take the wheel.
 
 ## Inventory & life
 
@@ -247,14 +314,42 @@ so the agent can match request ↔ response.
 
 ## Notes
 
-- **Throttling.** `location`, `entity_nearby`, and `hp_changed` are
-  high-frequency in principle; we throttle aggressively at the plugin
-  layer (default ~1 event per 2-5 seconds, plus deltas). The agent
-  doesn't need a high-rate feed; the agent needs a *narrative-rate* feed.
-- **Aggregation.** Long cutscenes can produce a flood of `cutscene`
-  events. The plugin should batch contiguous lines from the same
-  speaker into one event when possible, with the full text concatenated.
-- **Privacy.** `chat` events for `tell` channel may contain
-  user-private content. The plugin should never persist these; it
-  only forwards them. The agent's memory layer chooses what to
-  remember.
+- **Narrative pacing is the governing principle.** The feed should read
+  like a *turn-based text RPG*, not a real-time telemetry stream — that is
+  the agent's most native form of experience, and the one to optimize for.
+  Coherent and mechanically satisfying beats fast. So the plugin is
+  ruthless about relevance: it is supremely boring (and expensive) to hand
+  the agent near-identical events over and over for things that don't
+  matter. Collapse, delta, or drop. Silence is a valid state — the agent
+  does not need to be fed to be alive. *(— celty)*
+- **Status, not events: `location` & `entity_nearby`.** These are *ambient
+  state*, not narrative. The plugin emits them only on **meaningful change** —
+  `location` on real movement (no idle heartbeat), `entity_nearby` only when
+  the nearby *set* changes (membership / hostility, not distance jitter) — and
+  suppresses both entirely during cutscenes. An idle character emits nothing,
+  and even *while moving* `location` is only refreshing the snapshot, never a
+  ping. (Future: once a path-routing/movement layer exists, the meaningful
+  location *events* become navigation milestones — *destination reached*,
+  *movement interrupted* — rather than raw movement. Deferred with the rest of
+  the movement work.)
+  Consumers should treat them as a refreshing current-status snapshot stapled
+  to the agent's latest turn: **semi-ephemeral** — overwritten each refresh and
+  dropped from history by default, but *retained* as a durable beat on a
+  significant change (a zone change, a hostile appearing). They never wake the
+  agent on their own; "hostile in range" escalates into a `danger` event
+  instead. `hp_changed` is likewise combat-only background.
+- **Aggregation is built into the event shapes now.** `dialogue` is a
+  scene block (one wake per conversation, at a choice or at scene end);
+  `cutscene` is token-budgeted chunks. Neither should ever stream
+  line-by-line.
+- **Privacy.** `tell`-channel `chat` is private content, full stop — it is
+  private *regardless* of what the plugin does with it, so the plugin must
+  never persist or log it; it only forwards. Whether to *remember* a tell
+  is the agent's memory layer's call, made downstream. (Answering celty's
+  margin question: yes — privacy is a property of the data, not of where
+  it happens to be stored.)
+- **The plugin owns the reflexes the agent is too slow for.** Danger
+  response (the `danger` event) is the first instance: latency means the
+  agent can't be the one to dodge. Keep this list short and strictly
+  safety-shaped — it is *not* a back door to combat automation, which
+  stays structurally impossible by design.

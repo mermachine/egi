@@ -52,7 +52,7 @@ type ServerListenerMap = {
  *
  *   const server = new MockEgiServer({ port: 0 });
  *   const port = await server.start();
- *   server.emit({ type: "dialogue", speaker: "Tataru", text: "...", timestamp: ... });
+ *   server.emit({ type: "dialogue", scene: null, lines: [{ speaker: "Tataru", text: "..." }] });
  *   await server.stop();
  *
  * The mock accepts exactly one connected client at a time (matching the real
@@ -177,7 +177,8 @@ export class MockEgiServer extends EventEmitter {
   // -------- Convenience scenario helpers, useful in tests / dev --------
 
   simulateNpcGreeting(speaker = "Tataru", text = "Welcome back! How was your day?"): void {
-    this.emitEvent({ type: "dialogue", speaker, text });
+    // A one-line dialogue scene block (no choice → options omitted).
+    this.emitEvent({ type: "dialogue", scene: null, lines: [{ speaker, text }] });
   }
 
   simulateZoneChange(to: string, territoryId = 134, from: string | null = null): void {

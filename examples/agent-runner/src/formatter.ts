@@ -74,27 +74,36 @@ export function formatEvent(event: EgiEvent): FormattedTurn | null {
     }
 
     case "dialogue": {
-      // Wakes — NPC dialogue is the heart of the experience. If options
-      // are present, list them so the agent knows menu_select is the
-      // right move.
+      // A whole scene block — NPC dialogue is the heart of the experience.
+      // Render each speaker's turn; if options are present, list them so the
+      // agent knows menu_select is the right move.
+      const body = event.lines
+        .map(l => (l.speaker ? `${l.speaker}: "${l.text}"` : `"${l.text}"`))
+        .join("\n");
       const opts = event.options
         ? "\n" + event.options.map(o => `  ${o.index}: ${o.text}`).join("\n")
         : "";
+      const head = event.scene ? `[dialogue · ${event.scene}]` : "[dialogue]";
       return {
-        text: `[dialogue] ${event.speaker}: "${event.text}"${opts}`,
+        text: `${head}\n${body}${opts}`,
         shouldWake: true,
       };
     }
 
-    case "cutscene":
+    case "cutscene": {
+      // Already token-chunked plugin-side. The agent reads each chunk like a
+      // page of a book, so we wake per chunk. (A consumer that prefers fewer
+      // turns could instead buffer chunks and flush on the final `more:false`.)
+      const body = event.lines
+        .map(l => (l.speaker ? `${l.speaker}: "${l.text}"` : l.text))
+        .join("\n");
+      const head = event.chunk > 0 || event.more ? `[cutscene ${event.chunk + 1}]` : "[cutscene]";
+      const cont = event.more ? "\n(…continued)" : "";
       return {
-        text: event.speaker
-          ? `[cutscene] ${event.speaker}: "${event.text}"`
-          : `[cutscene] ${event.text}`,
-        // Cutscene chunks come in floods; let the runner batch them.
-        // Agent gets one wake per cutscene block, not per line.
-        shouldWake: false,
+        text: `${head}\n${body}${cont}`,
+        shouldWake: true,
       };
+    }
 
     case "quest_update":
       return {
@@ -116,6 +125,20 @@ export function formatEvent(event: EgiEvent): FormattedTurn | null {
         text: `[hp ${event.hpPercent}%]`,
         shouldWake: false,
       };
+
+    case "danger": {
+      // High-priority safety reflex. Always wakes. `fleeing` means the plugin
+      // is already retreating the body; `alert` means it can only warn (no
+      // movement layer yet) and the agent should narrate / wait it out.
+      const t = event.threat
+        ? ` — ${event.threat.name} (${event.threat.distance.toFixed(0)}m)`
+        : "";
+      const verb = event.response === "fleeing" ? "FLEEING" : "DANGER";
+      return {
+        text: `[danger] ${verb}: ${event.reason}${t}.`,
+        shouldWake: true,
+      };
+    }
 
     case "location":
       // Drop entirely. Location is for the safety gate, not the model's

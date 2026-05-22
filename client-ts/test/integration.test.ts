@@ -64,8 +64,8 @@ describe("EgiClient + MockEgiServer end-to-end", () => {
     await waitUntil(() => dialogueEvents.length === 2 && zoneEvents.length === 1);
 
     expect(zoneEvents[0]?.to).toBe("Limsa Lominsa Lower Decks");
-    expect(dialogueEvents[0]?.speaker).toBe("Baderon");
-    expect(dialogueEvents[1]?.text).toBe("How was your trip?");
+    expect(dialogueEvents[0]?.lines[0]?.speaker).toBe("Baderon");
+    expect(dialogueEvents[1]?.lines[0]?.text).toBe("How was your trip?");
     expect(allEvents).toContain("dialogue");
     expect(allEvents).toContain("zone_change");
   });
