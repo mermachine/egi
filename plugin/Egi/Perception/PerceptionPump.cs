@@ -41,6 +41,7 @@ internal sealed class PerceptionPump : IDisposable
     private readonly ICondition condition;
     private readonly IPluginLog log;
     private readonly EgiServer server;
+    private readonly Func<string> modeProvider;
 
     private Character snapshot = PlaceholderCharacter;
     private string lastZoneName = "";
@@ -52,7 +53,6 @@ internal sealed class PerceptionPump : IDisposable
     /// <summary>Cap on entity_nearby payload size so flood zones don't bloat agent context.</summary>
     public const int MaxNearbyEntities = 30;
 
-    private static readonly TimeSpan LocationCadence = TimeSpan.FromSeconds(5);
     private const float LocationDistanceThreshold = 20f;
 
     private static readonly TimeSpan EntityNearbyCadence = TimeSpan.FromSeconds(3);
@@ -62,15 +62,40 @@ internal sealed class PerceptionPump : IDisposable
     private static readonly TimeSpan HpEmitCadence = TimeSpan.FromSeconds(1);
     private const int HpEmitPercentDelta = 5;
 
-    private DateTime lastLocationEmit = DateTime.MinValue;
     private Vector3? lastLocationPosition;
 
     private DateTime lastEntityNearbyEmit = DateTime.MinValue;
+    /// <summary>Signature of the last-emitted nearby set, for change-only emission.</summary>
+    private string lastEntitySignature = "";
 
     private DateTime lastHpEmit = DateTime.MinValue;
     private int lastHpPercentSent = -1;
 
     private bool inCombatCached;
+    private bool bootstrapped;
+
+    // --- narrative accumulator (framework-thread only) ---
+
+    /// <summary>Soft per-chunk token budget for cutscenes (rough chars/4 estimate).</summary>
+    private const int CutsceneChunkTokenCap = 500;
+
+    /// <summary>A quiet gap this long ends a dialogue scene / cutscene and flushes it.</summary>
+    private static readonly TimeSpan NarrativeFlushDelay = TimeSpan.FromSeconds(1.5);
+
+    private readonly List<DialogueLine> narrativeBuffer = new(16);
+    private bool narrativeIsCutscene;
+    private int cutsceneChunkIndex;
+    private DateTime lastNarrativeLineAt = DateTime.MinValue;
+    private bool wasInCutscene;
+
+    // --- danger: the "RUN AWAY" reflex (solo-mode only) ---
+
+    /// <summary>A hostile this close (or closer) while solo trips a danger alert.</summary>
+    private const float HostileAttackRange = 12f;
+    private const int DangerLowHpPercent = 25;
+    private static readonly TimeSpan DangerCooldown = TimeSpan.FromSeconds(8);
+
+    private DateTime lastDangerEmit = DateTime.MinValue;
 
     private static readonly Character PlaceholderCharacter = new()
     {
@@ -89,7 +114,8 @@ internal sealed class PerceptionPump : IDisposable
         IFramework framework,
         ICondition condition,
         IPluginLog log,
-        EgiServer server)
+        EgiServer server,
+        Func<string> modeProvider)
     {
         this.clientState = clientState;
         this.objectTable = objectTable;
@@ -99,18 +125,16 @@ internal sealed class PerceptionPump : IDisposable
         this.condition = condition;
         this.log = log;
         this.server = server;
+        this.modeProvider = modeProvider;
 
-        // Bootstrap if the player is already logged in when the plugin loads.
-        // Dalamud only attaches post-login per CLAUDE.md, so this is the
-        // expected path on plugin enable; the Login handler covers the
-        // fresh-login case (player relogs without restarting the game).
-        if (clientState.IsLoggedIn)
-        {
-            RefreshCharacterSnapshot();
-            BootstrapZone(clientState.TerritoryType);
-        }
-        inCombatCached = condition[ConditionFlag.InCombat];
-
+        // The initial snapshot / zone / combat reads touch game state
+        // (LocalPlayer, Excel sheets, condition flags), which Dalamud only
+        // permits on the framework thread. Modern Dalamud can construct a
+        // plugin OFF that thread (async plugin load), so doing these reads in
+        // the ctor threw "not on main thread" when the plugin was reloaded
+        // while already logged in. Defer the one-time bootstrap to the first
+        // OnFrameworkUpdate tick, which is guaranteed to be on the framework
+        // thread. (See EnsureBootstrapped.)
         clientState.Login += OnLogin;
         clientState.Logout += OnLogout;
         clientState.ClassJobChanged += OnClassJobChanged;
@@ -213,6 +237,25 @@ internal sealed class PerceptionPump : IDisposable
         lastTerritoryId = territoryId;
     }
 
+    /// <summary>
+    /// One-time initial read of logged-in character / zone / combat state. Runs
+    /// on the first framework tick (never in the ctor — see the ctor comment),
+    /// so the game-state accessors are touched on the framework thread.
+    /// Idempotent.
+    /// </summary>
+    private void EnsureBootstrapped()
+    {
+        if (bootstrapped) return;
+        bootstrapped = true;
+
+        if (clientState.IsLoggedIn)
+        {
+            RefreshCharacterSnapshot();
+            BootstrapZone(clientState.TerritoryType);
+        }
+        inCombatCached = condition[ConditionFlag.InCombat];
+    }
+
     private string ResolveTerritoryName(uint territoryId)
     {
         var sheet = dataManager.GetExcelSheet<LSheets.TerritoryType>();
@@ -226,6 +269,22 @@ internal sealed class PerceptionPump : IDisposable
 
     private void OnChatMessage(IHandleableChatMessage message)
     {
+        // NPC dialogue (the Talk window) is mirrored into the chat pipeline as
+        // the NPCDialogue kinds. Route it into the narrative accumulator rather
+        // than the chat channel: it becomes a `dialogue` scene block, or a
+        // `cutscene` chunk if a cutscene is playing. Hooking the Talk addon
+        // directly would be more precise and would also capture player-choice
+        // options, but needs FFXIVClientStructs; this chat-sourced path is the
+        // dependency-light v1. See Wire.DialogueEvent.
+        if (message.LogKind is XivChatType.NPCDialogue or XivChatType.NPCDialogueAnnouncements)
+        {
+            var npcName = message.OriginalSender.ExtractText();
+            AccumulateNarrative(
+                speaker: string.IsNullOrWhiteSpace(npcName) ? null : npcName,
+                text: message.OriginalMessage.ExtractText());
+            return;
+        }
+
         var channel = MapChannel(message.LogKind);
         if (channel == null)
         {
@@ -314,7 +373,14 @@ internal sealed class PerceptionPump : IDisposable
         inCombatCached = value;
         server.BroadcastEvent(new CombatStateEvent { InCombat = value });
 
-        if (!value)
+        if (value)
+        {
+            // Combat started. In solo_mode the agent can't fight and is too
+            // slow to dodge, so the plugin owns the reflex. EmitDanger gates on
+            // mode + cooldown, so this is a no-op in coop.
+            EmitDanger("combat_started", FindNearestHostile());
+        }
+        else
         {
             // Combat ended — reset the HP throttle so a fresh future combat
             // emits its first hp_changed without being suppressed by a
@@ -333,8 +399,10 @@ internal sealed class PerceptionPump : IDisposable
         // thread down with it.
         try
         {
+            EnsureBootstrapped();
             TickLocationAndEntities();
             TickHp();
+            TickNarrative();
         }
         catch (Exception ex)
         {
@@ -347,14 +415,20 @@ internal sealed class PerceptionPump : IDisposable
         var player = objectTable.LocalPlayer;
         if (player == null) return; // not logged in / between zones
 
+        // During a cutscene the agent is watching a scene, not navigating —
+        // suppress positional telemetry entirely. (Combat can't start mid-
+        // cutscene either, so the safety scan isn't needed here.)
+        if (IsInCutscene()) return;
+
         var now = DateTime.UtcNow;
         var pos = player.Position;
 
-        var movedFar = lastLocationPosition is null
+        // location is ambient status, not narrative: emit only on real movement,
+        // never on an idle heartbeat. A stationary character emits nothing; the
+        // consumer keeps the last position as its current-status snapshot.
+        var moved = lastLocationPosition is null
             || Vector3.Distance(lastLocationPosition.Value, pos) >= LocationDistanceThreshold;
-        var dueByTime = (now - lastLocationEmit) >= LocationCadence;
-
-        if (movedFar || dueByTime)
+        if (moved)
         {
             server.BroadcastEvent(new LocationEvent
             {
@@ -364,10 +438,11 @@ internal sealed class PerceptionPump : IDisposable
                 Heading = player.Rotation,
                 Zone = lastZoneName,
             });
-            lastLocationEmit = now;
             lastLocationPosition = pos;
         }
 
+        // entity_nearby: scan on a fixed cadence (cheap), but EmitEntityNearby
+        // only ships an event when the set actually changes.
         if ((now - lastEntityNearbyEmit) >= EntityNearbyCadence)
         {
             EmitEntityNearby(player, pos);
@@ -382,6 +457,7 @@ internal sealed class PerceptionPump : IDisposable
         // cap at MaxNearbyEntities. Keeps payload bounded in busy zones
         // (a Lominsa aetheryte plaza has hundreds of objects in range).
         var collected = new List<NearbyEntity>(64);
+        NearbyEntity? nearestHostile = null;
         for (var i = 0; i < objectTable.Length; i++)
         {
             var obj = objectTable[i];
@@ -404,6 +480,12 @@ internal sealed class PerceptionPump : IDisposable
                 Distance = distance,
             };
             collected.Add(entity);
+
+            if (entity.Hostile && distance <= HostileAttackRange &&
+                (nearestHostile is null || distance < nearestHostile.Distance))
+            {
+                nearestHostile = entity;
+            }
         }
 
         collected.Sort(static (a, b) => a.Distance.CompareTo(b.Distance));
@@ -411,10 +493,37 @@ internal sealed class PerceptionPump : IDisposable
             ? collected.GetRange(0, MaxNearbyEntities)
             : collected;
 
-        server.BroadcastEvent(new EntityNearbyEvent
+        // entity_nearby is ambient status — only emit when the SET changes
+        // (membership + hostility), not on distance jitter. A character
+        // standing among the same NPCs emits nothing; a new (or newly hostile)
+        // entity is exactly the "significant change" worth surfacing.
+        var signature = BuildEntitySignature(capped);
+        if (signature != lastEntitySignature)
         {
-            Entities = capped.ToArray(),
-        });
+            lastEntitySignature = signature;
+            server.BroadcastEvent(new EntityNearbyEvent { Entities = capped.ToArray() });
+        }
+
+        // hostile_in_range reflex runs every scan, regardless of the emit gate.
+        // Skip when already in combat (combat_started covers that case);
+        // EmitDanger gates on solo_mode + cooldown.
+        if (!inCombatCached && nearestHostile != null)
+            EmitDanger("hostile_in_range", ThreatFrom(nearestHostile));
+    }
+
+    /// <summary>
+    /// Stable, distance-independent signature of the nearby set (entity ids +
+    /// hostility, sorted) for change detection. Distance jitter among the same
+    /// entities doesn't alter it, so an idle character emits no entity_nearby.
+    /// </summary>
+    private static string BuildEntitySignature(IReadOnlyList<NearbyEntity> entities)
+    {
+        if (entities.Count == 0) return "";
+        var parts = new List<string>(entities.Count);
+        foreach (var e in entities)
+            parts.Add(e.Hostile ? e.Id + "!" : e.Id);
+        parts.Sort(StringComparer.Ordinal);
+        return string.Join(";", parts);
     }
 
     private void TickHp()
@@ -424,12 +533,19 @@ internal sealed class PerceptionPump : IDisposable
         var player = objectTable.LocalPlayer;
         if (player == null) return;
 
-        var now = DateTime.UtcNow;
-        if ((now - lastHpEmit) < HpEmitCadence) return;
-
         var maxHp = player.MaxHp;
         if (maxHp == 0) return;
         var pct = (int)Math.Clamp(100L * player.CurrentHp / maxHp, 0L, 100L);
+
+        // Low-HP reflex (solo only). Checked before — and independent of — the
+        // hp_changed throttle, so a dangerous drop still alerts promptly even
+        // if the last hp_changed was just suppressed. EmitDanger has its own
+        // cooldown, so this won't spam.
+        if (pct <= DangerLowHpPercent)
+            EmitDanger("low_hp", FindNearestHostile());
+
+        var now = DateTime.UtcNow;
+        if ((now - lastHpEmit) < HpEmitCadence) return;
 
         // Suppress chatter: only emit if the percentage moved enough OR
         // we haven't sent anything yet this combat.
@@ -472,4 +588,175 @@ internal sealed class PerceptionPump : IDisposable
         if (obj is not ICharacter ch) return false;
         return (ch.StatusFlags & StatusFlags.Hostile) != 0;
     }
+
+    // --- narrative: dialogue scene blocks & cutscene chunks ---
+
+    /// <summary>
+    /// Append a line of NPC narrative to the current block. The block's kind
+    /// (dialogue vs cutscene) is decided when it begins and held until it
+    /// flushes, so a cutscene that ends mid-buffer still ships as a cutscene.
+    /// Contiguous lines from the same speaker are concatenated into one entry,
+    /// matching the protocol's scene-block shape.
+    /// </summary>
+    private void AccumulateNarrative(string? speaker, string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+
+        if (narrativeBuffer.Count == 0)
+            narrativeIsCutscene = IsInCutscene();
+
+        if (narrativeBuffer.Count > 0 && narrativeBuffer[^1].Speaker == speaker)
+        {
+            var prev = narrativeBuffer[^1];
+            narrativeBuffer[^1] = prev with { Text = prev.Text + "\n" + text };
+        }
+        else
+        {
+            narrativeBuffer.Add(new DialogueLine { Speaker = speaker, Text = text });
+        }
+
+        lastNarrativeLineAt = DateTime.UtcNow;
+
+        // Cutscenes can be enormous; flush a chunk once the buffer reaches the
+        // soft token budget and keep accumulating (More = true).
+        if (narrativeIsCutscene && EstimateTokens(narrativeBuffer) >= CutsceneChunkTokenCap)
+            FlushNarrative(more: true);
+    }
+
+    /// <summary>
+    /// Framework-tick driver for the narrative buffer: flushes on the falling
+    /// edge of the cutscene flag (scene ended) or after a quiet gap (debounce).
+    /// </summary>
+    private void TickNarrative()
+    {
+        var inCutscene = IsInCutscene();
+
+        // Falling edge of the cutscene flag: ship whatever's buffered now as
+        // the final chunk rather than waiting on the debounce.
+        if (wasInCutscene && !inCutscene && narrativeIsCutscene && narrativeBuffer.Count > 0)
+            FlushNarrative(more: false);
+        wasInCutscene = inCutscene;
+
+        if (narrativeBuffer.Count == 0) return;
+
+        // Cutscenes are flushed by the falling edge above (or the token cap in
+        // AccumulateNarrative) — never by the debounce. That keeps a slowly
+        // clicked-through cutscene as ONE block instead of fragmenting into a
+        // separate event per line (the Ryssfloh-monologue-in-4-pieces bug).
+        if (narrativeIsCutscene) return;
+
+        if ((DateTime.UtcNow - lastNarrativeLineAt) < NarrativeFlushDelay) return;
+
+        // A quiet gap ends a (non-cutscene) dialogue scene.
+        FlushNarrative(more: false);
+    }
+
+    private void FlushNarrative(bool more)
+    {
+        if (narrativeBuffer.Count == 0) return;
+
+        var lines = narrativeBuffer.ToArray();
+        narrativeBuffer.Clear();
+
+        if (narrativeIsCutscene)
+        {
+            server.BroadcastEvent(new CutsceneEvent
+            {
+                Lines = lines,
+                Chunk = cutsceneChunkIndex,
+                More = more,
+            });
+            if (more)
+                cutsceneChunkIndex++;
+            else
+                cutsceneChunkIndex = 0; // cutscene complete; reset for the next one
+        }
+        else
+        {
+            // Dialogue scene block. Options stay null on the chat-sourced path
+            // (see Wire.DialogueEvent); Scene-name resolution is a later refinement.
+            server.BroadcastEvent(new DialogueEvent { Lines = lines });
+        }
+    }
+
+    private bool IsInCutscene() =>
+        condition[ConditionFlag.OccupiedInCutSceneEvent]
+        || condition[ConditionFlag.WatchingCutscene];
+
+    /// <summary>Rough token estimate (chars/4) for the cutscene chunk budget.</summary>
+    private static int EstimateTokens(List<DialogueLine> lines)
+    {
+        var chars = 0;
+        foreach (var line in lines)
+            chars += (line.Speaker?.Length ?? 0) + line.Text.Length + 2;
+        return chars / 4;
+    }
+
+    // --- danger reflex ---
+
+    /// <summary>
+    /// Emit a <c>danger</c> event, gated on solo_mode and a cooldown. Coop is a
+    /// no-op (the human is driving any combat intentionally). Response is always
+    /// "alert" today — there's no movement layer yet, so the plugin can only
+    /// warn; it becomes "fleeing" once vnavmesh lets it auto-retreat the body.
+    /// </summary>
+    private void EmitDanger(string reason, Threat? threat)
+    {
+        if (modeProvider() != "solo") return;
+
+        var now = DateTime.UtcNow;
+        if ((now - lastDangerEmit) < DangerCooldown) return;
+        lastDangerEmit = now;
+
+        server.BroadcastEvent(new DangerEvent
+        {
+            Reason = reason,
+            Threat = threat,
+            Response = "alert",
+        });
+        log.Information("egi: danger ({Reason}) — response=alert", reason);
+    }
+
+    /// <summary>
+    /// Scan for the nearest hostile to attach to a danger event. Used by the
+    /// combat-start and low-HP triggers, which fire outside the entity_nearby
+    /// tick; these are rare/throttled enough that a fresh scan is cheap.
+    /// </summary>
+    private Threat? FindNearestHostile()
+    {
+        var player = objectTable.LocalPlayer;
+        if (player == null) return null;
+
+        var pos = player.Position;
+        NearbyEntity? nearest = null;
+        for (var i = 0; i < objectTable.Length; i++)
+        {
+            var obj = objectTable[i];
+            if (obj == null || obj.EntityId == player.EntityId) continue;
+            if (!IsHostile(obj)) continue;
+
+            var distance = Vector3.Distance(pos, obj.Position);
+            if (nearest is not null && distance >= nearest.Distance) continue;
+
+            nearest = new NearbyEntity
+            {
+                Id = obj.EntityId.ToString(),
+                Kind = MapObjectKind(obj) ?? "monster",
+                Name = obj.Name.TextValue,
+                Level = obj is ICharacter ch ? ch.Level : 0,
+                Hostile = true,
+                Distance = distance,
+            };
+        }
+
+        return nearest is null ? null : ThreatFrom(nearest);
+    }
+
+    private static Threat ThreatFrom(NearbyEntity entity) => new()
+    {
+        Name = entity.Name,
+        Kind = entity.Kind,
+        Distance = entity.Distance,
+        Hostile = entity.Hostile,
+    };
 }

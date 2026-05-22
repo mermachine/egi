@@ -203,3 +203,141 @@ internal sealed record HpChangedEvent
     public int HpPercent { get; init; }
     public bool InCombat { get; init; }
 }
+
+// --- Dialogue & narrative -------------------------------------------------
+
+/// <summary>
+/// One speaker's contiguous turn within a <see cref="DialogueEvent"/> or
+/// <see cref="CutsceneEvent"/>. Adjacent lines from the same speaker are
+/// concatenated into one of these by the pump before it ships the block.
+/// </summary>
+internal sealed record DialogueLine
+{
+    /// <summary>Speaker name, or null for unattributed narration / on-screen text.</summary>
+    public string? Speaker { get; init; }
+    public string Text { get; init; } = "";
+}
+
+/// <summary>One selectable option in a <see cref="DialogueEvent"/>.</summary>
+internal sealed record DialogueOption
+{
+    public int Index { get; init; }
+    public string Text { get; init; } = "";
+}
+
+/// <summary>
+/// A <em>scene block</em> of NPC dialogue from the Talk window — not a single
+/// line. The pump accumulates the contiguous lines of one conversation and
+/// emits them as one event, waking the agent once, at a natural break. See
+/// protocol/events.md "dialogue".
+///
+/// v1 source is the NPCDialogue chat channel, which carries the text but not
+/// the player-choice options: <see cref="Options"/> stays null until the Talk
+/// / SelectString addon hook lands (that path needs FFXIVClientStructs). For
+/// the same reason the block is flushed on a quiet-gap debounce rather than a
+/// precise window-close signal. The wire shape is final; only the producer
+/// grows.
+/// </summary>
+internal sealed record DialogueEvent
+{
+    public string Type => "dialogue";
+    public string Timestamp { get; init; } = Wire.Now();
+    /// <summary>Quest/event name when the pump can resolve it, else null.</summary>
+    public string? Scene { get; init; }
+    public DialogueLine[] Lines { get; init; } = Array.Empty<DialogueLine>();
+    /// <summary>Present only when the block paused for a player choice.</summary>
+    public DialogueOption[]? Options { get; init; }
+}
+
+/// <summary>
+/// One token-budgeted chunk of a cutscene. Cutscenes can be enormous, so
+/// they're delivered as a sequence of chunks rather than line-by-line or
+/// all-at-once. See protocol/events.md "cutscene".
+/// </summary>
+internal sealed record CutsceneEvent
+{
+    public string Type => "cutscene";
+    public string Timestamp { get; init; } = Wire.Now();
+    public DialogueLine[] Lines { get; init; } = Array.Empty<DialogueLine>();
+    /// <summary>Zero-based index of this chunk within the cutscene.</summary>
+    public int Chunk { get; init; }
+    /// <summary>True when further chunks of this same cutscene will follow.</summary>
+    public bool More { get; init; }
+    /// <summary>
+    /// Whether the game allows skipping. Not yet read authoritatively (the
+    /// pump can't see the skip-prompt state without the addon layer); ships
+    /// as true and is cosmetic until a phase-2 skip command exists.
+    /// </summary>
+    public bool Skippable { get; init; } = true;
+}
+
+/// <summary>
+/// Quest state changed.
+/// <para>
+/// NOTE: no producer yet. Honest quest tracking needs QuestManager (from
+/// FFXIVClientStructs), which this csproj deliberately doesn't reference. The
+/// record exists so the wire surface is complete and the TS types can mirror
+/// it; the producer is the explicit next dependency step. See PerceptionPump.
+/// </para>
+/// </summary>
+internal sealed record QuestUpdateEvent
+{
+    public string Type => "quest_update";
+    public string Timestamp { get; init; } = Wire.Now();
+    public uint QuestId { get; init; }
+    public string QuestName { get; init; } = "";
+    /// <summary>"accepted" | "progress" | "completed" | "abandoned".</summary>
+    public string State { get; init; } = "";
+    public string? Objective { get; init; }
+}
+
+/// <summary>
+/// Someone emoted at or near the character.
+/// <para>
+/// NOTE: no producer yet. Reliable actor + emote-name + targeted extraction
+/// wants the emote hooks, not the fuzzy localized chat line; deferred so we
+/// don't mislabel the wire fields. Record + seam only for now.
+/// </para>
+/// </summary>
+internal sealed record EmoteReceivedEvent
+{
+    public string Type => "emote_received";
+    public string Timestamp { get; init; } = Wire.Now();
+    public string Actor { get; init; } = "";
+    public string Emote { get; init; } = "";
+    public bool Targeted { get; init; }
+}
+
+// --- Danger ---------------------------------------------------------------
+
+/// <summary>The threat that triggered a <see cref="DangerEvent"/>.</summary>
+internal sealed record Threat
+{
+    public string Name { get; init; } = "";
+    /// <summary>"monster" | "npc" | "player" | "object".</summary>
+    public string Kind { get; init; } = "";
+    public float Distance { get; init; }
+    public bool Hostile { get; init; }
+}
+
+/// <summary>
+/// High-priority safety signal — a threat to the body the agent is too slow
+/// to react to itself (the "RUN AWAY" event). See protocol/events.md "danger".
+///
+/// Solo-mode only: in coop the human is driving any combat intentionally, so
+/// combat_state + hp_changed already inform the agent and a danger alert
+/// would be noise. <see cref="Response"/> is "alert" today — there's no
+/// movement layer yet, so the plugin can only warn — and becomes "fleeing"
+/// once vnavmesh lets it auto-retreat the body, without the wire shape
+/// changing.
+/// </summary>
+internal sealed record DangerEvent
+{
+    public string Type => "danger";
+    public string Timestamp { get; init; } = Wire.Now();
+    /// <summary>"hostile_in_range" | "combat_started" | "low_hp".</summary>
+    public string Reason { get; init; } = "";
+    public Threat? Threat { get; init; }
+    /// <summary>"alert" | "fleeing". Always "alert" until the movement layer lands.</summary>
+    public string Response { get; init; } = "alert";
+}
