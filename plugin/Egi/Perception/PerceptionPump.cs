@@ -41,7 +41,8 @@ internal sealed class PerceptionPump : IDisposable
     private readonly ICondition condition;
     private readonly IPluginLog log;
     private readonly EgiServer server;
-    private readonly Func<string> modeProvider;
+    private readonly ModeHolder mode;
+    private readonly CommandDispatcher dispatcher;
 
     private Character snapshot = PlaceholderCharacter;
     private string lastZoneName = "";
@@ -115,7 +116,8 @@ internal sealed class PerceptionPump : IDisposable
         ICondition condition,
         IPluginLog log,
         EgiServer server,
-        Func<string> modeProvider)
+        ModeHolder mode,
+        CommandDispatcher dispatcher)
     {
         this.clientState = clientState;
         this.objectTable = objectTable;
@@ -125,7 +127,8 @@ internal sealed class PerceptionPump : IDisposable
         this.condition = condition;
         this.log = log;
         this.server = server;
-        this.modeProvider = modeProvider;
+        this.mode = mode;
+        this.dispatcher = dispatcher;
 
         // The initial snapshot / zone / combat reads touch game state
         // (LocalPlayer, Excel sheets, condition flags), which Dalamud only
@@ -400,6 +403,9 @@ internal sealed class PerceptionPump : IDisposable
         try
         {
             EnsureBootstrapped();
+            // Drain agent commands first, so their effects (e.g. a mode change)
+            // are visible to this same frame's perception + danger gating.
+            dispatcher.Drain();
             TickLocationAndEntities();
             TickHp();
             TickNarrative();
@@ -702,7 +708,7 @@ internal sealed class PerceptionPump : IDisposable
     /// </summary>
     private void EmitDanger(string reason, Threat? threat)
     {
-        if (modeProvider() != "solo") return;
+        if (mode.Current != "solo") return;
 
         var now = DateTime.UtcNow;
         if ((now - lastDangerEmit) < DangerCooldown) return;

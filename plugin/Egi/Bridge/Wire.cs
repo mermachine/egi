@@ -86,6 +86,20 @@ internal sealed record WelcomeEvent
     public string Mode { get; init; } = "solo";
 }
 
+/// <summary>
+/// The bridge's mode changed. Emitted when the mode actually transitions —
+/// today only via a `request_mode` the plugin honored (coop → solo); later also
+/// on a human-side toggle. Lets the agent (and the consumer HUD) track its
+/// current leash without re-querying.
+/// </summary>
+internal sealed record ModeChangeEvent
+{
+    public string Type => "mode_change";
+    public string Timestamp { get; init; } = Wire.Now();
+    /// <summary>"solo" | "coop".</summary>
+    public string Mode { get; init; } = "solo";
+}
+
 /// <summary>Acknowledgement for a command from the agent. Carries the command's id.</summary>
 internal sealed record CommandAckEvent
 {
@@ -94,8 +108,15 @@ internal sealed record CommandAckEvent
     public string CommandId { get; init; } = "";
     /// <summary>"accepted" | "rejected" | "completed" | "failed".</summary>
     public string Status { get; init; } = "rejected";
+    /// <summary>Human-readable explanation.</summary>
     public string? Detail { get; init; }
+    /// <summary>
+    /// Machine-readable reason, on rejected/failed (allowed elsewhere):
+    /// "blocked_by_safety" | "unknown_command" | "needs_human" | …
+    /// </summary>
     public string? Code { get; init; }
+    /// <summary>Structured result payload (e.g. a query answer); null when nothing to return.</summary>
+    public object? Data { get; init; }
 }
 
 /// <summary>Plugin-side error the agent should know about.</summary>

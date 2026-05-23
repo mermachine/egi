@@ -67,20 +67,25 @@ public sealed class Plugin : IDalamudPlugin
             // before the lambda is invoked, because Start() comes after the
             // pump's construction below), then build the pump pointing at the
             // server, then Start.
-            // Mode is hard-wired to solo for now; when the human-available
-            // toggle becomes dynamic, both the server (welcome/handshake) and
-            // the pump (danger reflex gating) read from this one source.
-            Func<string> modeProvider = () => "solo";
+            // One ModeHolder is the single source of truth for solo/coop, read
+            // by the server (welcome), the pump (danger gating), and the
+            // dispatcher (safety matrix), and written by request_mode. Starts
+            // solo; only a human can widen it to coop (see CommandDispatcher).
+            var mode = new ModeHolder("solo");
 
             this.server = new EgiServer(
                 config,
                 log,
                 characterProvider: () => this.perception?.CharacterSnapshot ?? StubCharacter(),
-                modeProvider: modeProvider);
+                mode: mode);
+
+            // Drains the server's inbound command queue on the pump's framework
+            // tick. Built between the two so the pump can call it.
+            var dispatcher = new CommandDispatcher(this.server, mode, log);
 
             this.perception = new PerceptionPump(
                 clientState, objectTable, dataManager, chatGui, framework, condition, log, this.server,
-                modeProvider);
+                mode, dispatcher);
             this.server.Start();
             this.chatGui.Print($"[egi] online — bridge listening on {server.BoundAddress} " +
                 $"(auth: {(server.AuthEnabled ? "enabled" : "disabled")}).");

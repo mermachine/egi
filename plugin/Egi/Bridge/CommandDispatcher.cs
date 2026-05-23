@@ -1,0 +1,140 @@
+using System;
+using Dalamud.Plugin.Services;
+using Newtonsoft.Json.Linq;
+
+namespace Egi.Bridge;
+
+/// <summary>
+/// The agent → plugin half of the bridge. Drains the server's inbound command
+/// queue on the framework thread and turns each command into game effects plus
+/// a command_ack. Every command passes the <see cref="CommandSafety"/> gate
+/// first.
+///
+/// Threading: Drain() MUST run only on the framework thread (it's called from
+/// the PerceptionPump's IFramework.Update tick) because executors read and
+/// mutate game state. The inbound queue is filled from the recv-loop threadpool
+/// task, which deliberately does no game work — this class is where the
+/// push-shaped socket meets the frame-shaped game.
+///
+/// Ack model (protocol/events.md): synchronous commands get one terminal ack
+/// (completed / rejected); commands the body acts out over time get accepted
+/// now and completed/failed later. request_mode — the first command on the
+/// harness — is synchronous. move_to / stop (the async ones) are next.
+/// </summary>
+internal sealed class CommandDispatcher
+{
+    private readonly EgiServer server;
+    private readonly ModeHolder mode;
+    private readonly IPluginLog log;
+
+    public CommandDispatcher(EgiServer server, ModeHolder mode, IPluginLog log)
+    {
+        this.server = server;
+        this.mode = mode;
+        this.log = log;
+    }
+
+    /// <summary>Dispatch every queued command. Framework thread only.</summary>
+    public void Drain()
+    {
+        while (server.InboundReader.TryRead(out var item))
+        {
+            var (session, payload) = item;
+            var id = (string?)payload["id"] ?? "";
+            try
+            {
+                Dispatch(session, id, payload);
+            }
+            catch (Exception ex)
+            {
+                // An executor bug must not take down the framework tick.
+                log.Error(ex, "egi: command dispatch threw for id={Id}", id);
+                Ack(session, id, "failed", code: "command_failed", detail: ex.Message);
+            }
+        }
+    }
+
+    private void Dispatch(EgiSession session, string id, JObject command)
+    {
+        var type = (string?)command["type"] ?? "";
+
+        if (!CommandSafety.IsKnown(type))
+        {
+            Ack(session, id, "rejected", code: "unknown_command",
+                detail: $"unrecognized command type \"{type}\"");
+            return;
+        }
+
+        if (!CommandSafety.IsAllowed(type, mode.Current, command, out var denyReason))
+        {
+            Ack(session, id, "rejected", code: "blocked_by_safety", detail: denyReason);
+            log.Information("egi: command {Type} id={Id} blocked_by_safety ({Reason})", type, id, denyReason);
+            return;
+        }
+
+        switch (type)
+        {
+            case "request_mode":
+                ExecuteRequestMode(session, id, command);
+                break;
+
+            // Recognized and allowed, but no executor yet. Movement (move_to /
+            // stop) is the next to land; until then, an honest not_implemented
+            // rather than silent acceptance.
+            default:
+                Ack(session, id, "rejected", code: "not_implemented",
+                    detail: $"command \"{type}\" is recognized but not yet handled by this build");
+                break;
+        }
+    }
+
+    /// <summary>
+    /// request_mode: the agent can <em>narrow</em> its own leash but not widen
+    /// it. coop → solo is honored; solo → coop needs a human, since letting the
+    /// agent grant itself the more-permissive mode would let it unlock content
+    /// it's meant to be gated from (see commands.md). Synchronous — one ack.
+    /// </summary>
+    private void ExecuteRequestMode(EgiSession session, string id, JObject command)
+    {
+        var requested = (string?)command["mode"] ?? "";
+        if (requested != "solo" && requested != "coop")
+        {
+            Ack(session, id, "rejected", code: "invalid_argument",
+                detail: $"mode must be \"solo\" or \"coop\", got \"{requested}\"");
+            return;
+        }
+
+        var current = mode.Current;
+        if (requested == current)
+        {
+            Ack(session, id, "completed", detail: $"already in {current} mode");
+            return;
+        }
+
+        if (current == "solo" && requested == "coop")
+        {
+            Ack(session, id, "rejected", code: "needs_human",
+                detail: "switching solo → coop requires human confirmation");
+            return;
+        }
+
+        // coop → solo: honored.
+        mode.Set(requested);
+        server.BroadcastEvent(new ModeChangeEvent { Mode = requested });
+        Ack(session, id, "completed", detail: $"mode is now {requested}");
+        log.Information("egi: mode changed {Old} → {New} (request_mode)", current, requested);
+    }
+
+    private static void Ack(EgiSession session, string id, string status,
+        string? code = null, string? detail = null, object? data = null)
+    {
+        session.TryEnqueue(new CommandAckEvent
+        {
+            CommandId = id,
+            Status = status,
+            Code = code,
+            Detail = detail,
+            Data = data,
+        });
+    }
+}

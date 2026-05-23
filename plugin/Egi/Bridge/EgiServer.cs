@@ -6,6 +6,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Threading.Channels;
 using Dalamud.Plugin.Services;
 using Newtonsoft.Json.Linq;
 
@@ -28,11 +29,31 @@ internal sealed class EgiServer : IAsyncDisposable
     private readonly Configuration config;
     private readonly IPluginLog log;
     private readonly Func<Character> characterProvider;
-    private readonly Func<string> modeProvider;
+    private readonly ModeHolder mode;
 
     private readonly ConcurrentDictionary<WebSocket, byte> pending = new();
     private readonly object activeLock = new();
     private EgiSession? active;
+
+    /// <summary>
+    /// Commands from the agent, parsed off the recv-loop threadpool task and
+    /// drained on the framework thread by the CommandDispatcher. Bounded with
+    /// FullMode=Wait so a synchronous TryWrite returns false (never blocks the
+    /// recv task) when full. Command volume is agent-driven and the dispatcher
+    /// empties it every frame, so it effectively never fills — but if a flood
+    /// ever did, we reject with an ack rather than grow without bound.
+    /// </summary>
+    private readonly Channel<(EgiSession Session, JObject Payload)> inbound =
+        Channel.CreateBounded<(EgiSession Session, JObject Payload)>(
+            new BoundedChannelOptions(256)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleReader = true,
+                SingleWriter = false,
+            });
+
+    /// <summary>Reader the CommandDispatcher drains on the framework thread.</summary>
+    public ChannelReader<(EgiSession Session, JObject Payload)> InboundReader => inbound.Reader;
 
     private HttpListener? listener;
     private CancellationTokenSource? cts;
@@ -68,12 +89,12 @@ internal sealed class EgiServer : IAsyncDisposable
         Configuration config,
         IPluginLog log,
         Func<Character> characterProvider,
-        Func<string> modeProvider)
+        ModeHolder mode)
     {
         this.config = config;
         this.log = log;
         this.characterProvider = characterProvider;
-        this.modeProvider = modeProvider;
+        this.mode = mode;
     }
 
     /// <summary>
@@ -286,12 +307,11 @@ internal sealed class EgiServer : IAsyncDisposable
         log.Information("egi: agent connected from {Remote} (protocolVersion={Version})",
             remote, hello.ProtocolVersion);
 
-        // Send welcome. Stub character/mode for phase 1; real values come from
-        // IClientState in the perception commit.
+        // Welcome carries the live character snapshot and the current mode.
         var welcome = new WelcomeEvent
         {
             Character = characterProvider(),
-            Mode = modeProvider(),
+            Mode = mode.Current,
         };
         session.TryEnqueue(welcome);
 
@@ -312,33 +332,36 @@ internal sealed class EgiServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Inbound handler invoked from the recv loop. Phase 1: log and ack
-    /// every non-hello with status="rejected", code="not_implemented".
-    /// No game-state access here — that lives behind IFramework.Update
-    /// in a later commit.
+    /// Inbound handler, invoked on the session's recv-loop threadpool task. Does
+    /// NO game-state work — it only checks framing and hands the command to the
+    /// framework-thread CommandDispatcher via the bounded inbound queue, which is
+    /// where validation + execution + the command_ack happen. (A duplicate hello
+    /// after handshake is a protocol slip we log and ignore.)
     /// </summary>
     private void OnInboundCommand(EgiSession session, JObject command)
     {
         var type = (string?)command["type"] ?? "";
-        var id = (string?)command["id"] ?? "";
 
         if (type == "hello")
         {
-            // Spec violation: hello after handshake. Surface but don't kill —
-            // the agent may have a recoverable bug.
             log.Warning("egi: received duplicate hello after handshake from {Remote}",
                 session.RemoteEndpoint);
             return;
         }
 
-        log.Information("egi: received command type={Type} id={Id} (not yet implemented)", type, id);
-        session.TryEnqueue(new CommandAckEvent
+        if (!inbound.Writer.TryWrite((session, command)))
         {
-            CommandId = id,
-            Status = "rejected",
-            Code = "not_implemented",
-            Detail = $"command type \"{type}\" is not yet handled by this build",
-        });
+            // Queue full (pathological — the dispatcher drains every frame).
+            // Tell the agent rather than drop its command silently.
+            var id = (string?)command["id"] ?? "";
+            session.TryEnqueue(new CommandAckEvent
+            {
+                CommandId = id,
+                Status = "rejected",
+                Code = "overloaded",
+                Detail = "command queue is full; retry shortly",
+            });
+        }
     }
 
     public async ValueTask DisposeAsync()
