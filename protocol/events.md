@@ -306,9 +306,31 @@ so the agent can match request ↔ response.
   "timestamp": "...",
   "commandId": "...",
   "status": "accepted" | "rejected" | "completed" | "failed",
-  "detail": "..."
+  "code": "blocked_by_safety" | "unknown_command" | "needs_human" | "...",
+  "detail": "human-readable explanation",
+  "data": { "...": "..." }
 }
 ```
+
+`code` is a **machine-readable** reason, present on `rejected`/`failed` (and
+allowed elsewhere): `blocked_by_safety` is a mode/matrix denial,
+`unknown_command` an unrecognized type, `needs_human` a `request_mode` widening
+only a human can grant. `detail` is the human-readable gloss. `data` carries a
+**structured result** — e.g. a `query`'s answer — and is absent when there's
+nothing to return.
+
+**Two-phase acks for commands the body acts out over time.** A command that
+resolves instantly (`request_mode`, `query`) gets a *single* terminal ack:
+`completed` (with `data`/`detail`) or `rejected`. A command the body has to
+*perform* (`move_to`, `follow`, an `interact` that must walk into range) is
+acked **twice**, both with the same `commandId`:
+
+- `accepted` — validated and begun; the body is in motion.
+- then `completed` — the action finished — or `failed` (with a `code`) — it was
+  interrupted: the path was blocked, or the `danger` reflex took the wheel.
+
+This mirrors the turn-based shape: `accepted` is "the body is doing it,"
+`completed` is "it's done, here's the result, take your next turn."
 
 ---
 

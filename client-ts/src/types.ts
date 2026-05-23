@@ -198,7 +198,16 @@ export interface CommandAckEvent extends BaseEvent {
   type: "command_ack";
   commandId: string;
   status: "accepted" | "rejected" | "completed" | "failed";
+  /**
+   * Machine-readable reason, present on rejected/failed (allowed elsewhere):
+   * "blocked_by_safety" (mode/matrix denial), "unknown_command",
+   * "needs_human" (a request_mode widening only a human can grant), …
+   */
+  code?: string | null;
+  /** Human-readable explanation. */
   detail?: string | null;
+  /** Structured result payload (e.g. a query's answer); absent when nothing to return. */
+  data?: Record<string, unknown> | null;
 }
 
 export type EgiEvent =
