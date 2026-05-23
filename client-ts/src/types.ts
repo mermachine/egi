@@ -194,6 +194,17 @@ export interface ErrorEvent extends BaseEvent {
   context?: Record<string, unknown>;
 }
 
+/** Why the agent (or the plugin, on its behalf) is calling for a human. */
+export type HelpReason = "stuck" | "danger" | "scared" | "lonely" | "confused" | "wants_coop" | "other";
+
+export interface HelpRequestedEvent extends BaseEvent {
+  type: "help_requested";
+  reason: HelpReason;
+  message?: string | null;
+  /** Originating call_human id, or null if the plugin raised it autonomously. */
+  commandId?: string | null;
+}
+
 export interface CommandAckEvent extends BaseEvent {
   type: "command_ack";
   commandId: string;
@@ -227,6 +238,7 @@ export type EgiEvent =
   | InventoryChangeEvent
   | CurrencyChangeEvent
   | HousingEvent
+  | HelpRequestedEvent
   | ErrorEvent
   | CommandAckEvent;
 
@@ -312,6 +324,13 @@ export interface QueryCommand extends BaseCommand {
 export interface RequestModeCommand extends BaseCommand {
   type: "request_mode";
   mode: Mode;
+}
+
+export interface CallHumanCommand extends BaseCommand {
+  type: "call_human";
+  reason: HelpReason;
+  /** What the agent wants to say to the human. */
+  message?: string | null;
 }
 
 export type EgiCommand =

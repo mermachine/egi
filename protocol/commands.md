@@ -155,6 +155,36 @@ accidentally unlocking dangerous content for itself.
 { "type": "request_mode", "id": "...", "mode": "solo" }
 ```
 
+## Help
+
+### `call_human`
+The agent asks for a human. This is deliberately **not** a side-effect of a
+rejected `request_mode` — it's a first-class call, because the reasons are
+broader than mode: the body is stuck, it's in danger it can't handle, it's
+scared or lonely and wants company, or it wants to hand the wheel to a person.
+
+The plugin re-emits it as a `help_requested` event (see events.md); the
+**consumer** (runner / nightjar) is what turns that into an out-of-band
+notification — phone push, Discord, a sound — because in `solo_mode` the human
+is by definition not at the screen. The bridge's job is to make the cry for
+help a uniform event; reaching the human is downstream.
+
+```json
+{
+  "type": "call_human",
+  "id": "...",
+  "reason": "stuck" | "danger" | "scared" | "lonely" | "confused" | "wants_coop" | "other",
+  "message": "free text — what the agent wants to say to the human" | null
+}
+```
+
+Acked `completed` once the `help_requested` event is emitted; whether a human
+actually answers is out of band. When `reason` is `wants_coop` this is also the
+polite front door to a `solo → coop` transition: the agent can't widen its own
+leash, but it can knock, and a human can grant it (a plugin-side toggle), at
+which point a `mode_change` fires. Allowed in every mode — asking for a person
+is never unsafe.
+
 ---
 
 ## Explicitly excluded

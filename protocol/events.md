@@ -245,6 +245,27 @@ reflex.
 On `danger`, the agent's honest options stay narrative (be afraid, narrate
 it) plus, in `coop_mode`, waiting for the human to take the wheel.
 
+## Help
+
+### `help_requested`
+The agent called for a human (via the `call_human` command), or — later — the
+plugin escalated on the agent's behalf (e.g. repeated `danger` with no human
+present). Carries the reason and optional message through to the consumer,
+which owns the out-of-band notification (phone push, Discord, a sound). The
+bridge just makes the cry for help a uniform event on the stream; in
+`solo_mode`, where the human isn't watching, this is how the body reaches them.
+```json
+{
+  "type": "help_requested",
+  "timestamp": "...",
+  "reason": "stuck" | "danger" | "scared" | "lonely" | "confused" | "wants_coop" | "other",
+  "message": "..." | null,
+  "commandId": "..." | null
+}
+```
+`commandId` is the originating `call_human`'s id when there was one, and null
+when the plugin raised it autonomously.
+
 ## Inventory & life
 
 ### `inventory_change`

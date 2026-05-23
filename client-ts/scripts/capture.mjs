@@ -101,6 +101,12 @@ function render(ev) {
     case "zone_change":
       return `${bold("zone_change")} — ${ev.from ?? "?"} → ${cyan(ev.to)} (#${ev.territoryId})`;
 
+    case "mode_change":
+      return `${bold("mode_change")} → ${yellow(ev.mode)}`;
+
+    case "help_requested":
+      return `${bold(red("help_requested"))} reason=${yellow(ev.reason)}${ev.message ? ` — "${ev.message}"` : ""}`;
+
     case "dialogue": {
       const head = ev.scene ? `dialogue · ${ev.scene}` : "dialogue";
       const lines = (ev.lines || [])

@@ -67,6 +67,14 @@ function buildCommand(line) {
   switch (cmd) {
     case "mode":
       return { type: "request_mode", mode: rest[0] ?? "solo" };
+    case "help":
+    case "call":
+      // help <reason> <message...>  → call_human (expect help_requested + completed)
+      return {
+        type: "call_human",
+        reason: rest[0] ?? "lonely",
+        message: rest.slice(1).join(" ") || undefined,
+      };
     case "chat":
       return { type: "chat", channel: "say", text: rest.join(" ") };
     case "query":
@@ -100,6 +108,8 @@ function render(ev) {
     }
     case "mode_change":
       return `${bold("mode_change")} → ${yellow(ev.mode)}`;
+    case "help_requested":
+      return `${bold(red("help_requested"))} reason=${yellow(ev.reason)}${ev.message ? ` — "${ev.message}"` : ""}`;
     case "command_ack": {
       const status =
         ev.status === "completed" || ev.status === "accepted"
@@ -155,7 +165,7 @@ function connect() {
 
 const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: "egi> " });
 
-console.log(dim("[cmd] type a command (e.g. `mode coop`, `chat hi`, `frobnicate`), Ctrl-C to quit."));
+console.log(dim("[cmd] type a command (e.g. `mode coop`, `help lonely come hang`, `chat hi`, `frobnicate`), Ctrl-C to quit."));
 connect();
 rl.prompt();
 
