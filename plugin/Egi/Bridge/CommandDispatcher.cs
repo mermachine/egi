@@ -78,6 +78,10 @@ internal sealed class CommandDispatcher
                 ExecuteRequestMode(session, id, command);
                 break;
 
+            case "call_human":
+                ExecuteCallHuman(session, id, command);
+                break;
+
             // Recognized and allowed, but no executor yet. Movement (move_to /
             // stop) is the next to land; until then, an honest not_implemented
             // rather than silent acceptance.
@@ -123,6 +127,30 @@ internal sealed class CommandDispatcher
         server.BroadcastEvent(new ModeChangeEvent { Mode = requested });
         Ack(session, id, "completed", detail: $"mode is now {requested}");
         log.Information("egi: mode changed {Old} → {New} (request_mode)", current, requested);
+    }
+
+    /// <summary>
+    /// call_human: the agent asks for a person — stuck, scared, lonely, in
+    /// danger it can't handle, or wanting to hand over the wheel. The plugin's
+    /// part is only to emit a help_requested event onto the stream; the consumer
+    /// turns that into an out-of-band notification (the human is, by definition,
+    /// away in solo). Asking for a human is never unsafe, so there's no mode
+    /// gate. Synchronous — acked completed once the event is emitted; whether a
+    /// human actually answers is out of band. See commands.md "call_human".
+    /// </summary>
+    private void ExecuteCallHuman(EgiSession session, string id, JObject command)
+    {
+        var reason = (string?)command["reason"] ?? "other";
+        var message = (string?)command["message"];
+
+        server.BroadcastEvent(new HelpRequestedEvent
+        {
+            Reason = reason,
+            Message = message,
+            CommandId = id,
+        });
+        Ack(session, id, "completed", detail: "a human has been called");
+        log.Information("egi: call_human (reason={Reason})", reason);
     }
 
     private static void Ack(EgiSession session, string id, string status,

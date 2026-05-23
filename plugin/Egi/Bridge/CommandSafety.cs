@@ -25,7 +25,7 @@ internal static class CommandSafety
         "move_to", "follow", "stop",
         "interact", "menu_select", "dismiss_dialog",
         "emote", "chat", "posture",
-        "query", "request_mode",
+        "query", "request_mode", "call_human",
     };
 
     public static bool IsKnown(string type) => Known.Contains(type);
@@ -56,6 +56,7 @@ internal static class CommandSafety
             case "posture":
             case "query":
             case "request_mode":
+            case "call_human": // asking for a human is never unsafe
                 return true;
 
             case "chat":

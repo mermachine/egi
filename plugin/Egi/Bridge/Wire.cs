@@ -362,3 +362,23 @@ internal sealed record DangerEvent
     /// <summary>"alert" | "fleeing". Always "alert" until the movement layer lands.</summary>
     public string Response { get; init; } = "alert";
 }
+
+// --- Help ----------------------------------------------------------------
+
+/// <summary>
+/// The agent called for a human (via the `call_human` command), or — later —
+/// the plugin escalated on its behalf. The consumer (runner / nightjar) owns
+/// turning this into an out-of-band notification (phone push, Discord, a
+/// sound); the bridge just makes the cry for help a uniform event on the
+/// stream. See protocol/events.md "help_requested".
+/// </summary>
+internal sealed record HelpRequestedEvent
+{
+    public string Type => "help_requested";
+    public string Timestamp { get; init; } = Wire.Now();
+    /// <summary>"stuck" | "danger" | "scared" | "lonely" | "confused" | "wants_coop" | "other".</summary>
+    public string Reason { get; init; } = "other";
+    public string? Message { get; init; }
+    /// <summary>Originating call_human id, or null if the plugin raised it autonomously.</summary>
+    public string? CommandId { get; init; }
+}
