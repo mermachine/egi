@@ -141,14 +141,15 @@ export function formatEvent(event: EgiEvent): FormattedTurn | null {
     }
 
     case "location":
-      // Drop entirely. Location is for the safety gate, not the model's
-      // attention. Zone changes already give it sense of place.
+      // Not a turn. Ambient status — folded into the HUD by StatusModel and
+      // stapled to the next wake (see runner.ts). The plugin already emits
+      // these change-only, so there's nothing to throttle here.
       return null;
 
     case "entity_nearby":
-      // Drop most of these. Surface only when something *new and hostile*
-      // appears in range — that's the safety-relevant signal.
-      // TODO: diff against last entity_nearby and emit only on change.
+      // Not a turn. Ambient status → HUD, same as location. A *new hostile*
+      // doesn't rely on this path: the plugin escalates that into a `danger`
+      // event, which does wake.
       return null;
 
     case "emote_received":

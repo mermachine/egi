@@ -25,11 +25,41 @@ egi/
 └── docs/          # research-notes.md, etc.
 ```
 
-## Status as of last edit (2026-05-22)
+## Status as of last edit (2026-05-23)
 
-**Latest session (2026-05-22) — narrative core landed + validated live.**
-All of the below is **uncommitted** in the working tree (~8 files) on branch
-`feature/phase2-commands`; committing it is the natural first step next session.
+**Narrative core landed, validated live, and committed.** Two commits on
+`feature/phase2-commands` (build/test green: TS `tsc` + 11 vitest; plugin
+0/0; **not yet pushed**):
+- `ee5309d` — Phase 2 protocol: the wire reshape (`events.md`) + the TS
+  types/mock/tests, agent-runner `formatter.ts`, and the `capture.mjs` tap.
+- `57acc38` — Phase 2 plugin: the producers (`Wire.cs` records,
+  `PerceptionPump` accumulator + danger reflex, `Plugin.cs` modeProvider)
+  + the `EnsureBootstrapped` crash fix.
+
+**Consumer-side HUD (the next commit after those two).** `@egi/client` gained
+`status.ts`: `StatusModel` folds the ambient events (welcome / mode_change /
+zone_change / location / entity_nearby / combat_state / hp_changed) into a
+`Status` snapshot, and `renderHud` stamps the compact block
+(`[you are]` / `[where]` / `[near]`, + `[combat]` only in combat) that the
+runner staples to the top of each agent turn. 10 vitest cases; wired into the
+agent-runner sketch. This is the consumer half of the "semi-ephemeral status"
+design in `events.md` — the producer half (change-only ambient emission) shipped
+in `57acc38`. Default `maxNamed` is 3; pass `{ maxNamed: 1 }` for the terse look.
+
+**Phase-2 direction decided this session: HUD first, commands next.**
+- The `chat` command is **cut from the first command slice** — the agent's
+  private thoughts belong to the mind (the runner), not routed through the
+  body's bridge just to hit a log. `chat` returns later as the genuinely
+  dangerous coop feature (`/say` reaching a real player) it actually is.
+- Ambient state (current zone, position, who's nearby) lives in the **HUD**,
+  not as `query` calls; `query` is reserved for bulky pulls (inventory,
+  equipped).
+- Agreed `command_ack` protocol changes, **queued for the command harness**
+  (NOT yet written — premature ahead of the commands): add a `code` field +
+  a structured `data` field, and lock in the two-phase
+  `accepted → completed/failed` ack model.
+
+What landed:
 
 - **New perception producers** (`Perception/PerceptionPump.cs`, `Bridge/Wire.cs`):
   - `dialogue` + `cutscene`: sourced from the `NPCDialogue` chat channel, routed

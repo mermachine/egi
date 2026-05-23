@@ -38,7 +38,7 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 
 import Anthropic from "@anthropic-ai/sdk";
-import { EgiClient } from "@egi/client";
+import { EgiClient, StatusModel, renderHud } from "@egi/client";
 import { SYSTEM_PROMPT } from "./prompts.js";
 import { formatEvent, FormattedTurn } from "./formatter.js";
 import { ALL_TOOLS, toolUseToCommand } from "./tools.js";
@@ -65,18 +65,33 @@ export async function run(config: RunnerConfig): Promise<void> {
   const conversation: Anthropic.MessageParam[] = [];
   const perceptionBuffer: string[] = [];
 
+  // Ambient state ("HUD"). The plugin streams location / entity_nearby / hp /
+  // combat as status, not narrative; the model folds them into a snapshot we
+  // staple to the top of each turn. The agent always knows where it is and
+  // who's around without spending a `query`. See @egi/client status.ts.
+  const status = new StatusModel();
+
   await bridge.connect();
+  bridge.on("disconnected", () => status.reset());
 
   bridge.on("event", async (event) => {
+    // Every event refreshes the HUD — even the ones that never become a turn.
+    status.apply(event);
+
     const formatted = formatEvent(event);
     if (!formatted) return;
 
     perceptionBuffer.push(formatted.text);
 
     if (formatted.shouldWake) {
-      const userText = perceptionBuffer.join("\n");
+      // Staple the current ambient snapshot above the narrative that woke us.
+      // Ambient state never wakes the agent on its own — it just rides along
+      // on whatever did.
+      const hud = renderHud(status.status);
+      const body = perceptionBuffer.join("\n");
       perceptionBuffer.length = 0;
 
+      const userText = hud ? `${hud}\n---\n${body}` : body;
       conversation.push({ role: "user", content: userText });
 
       // Tool-use loop: keep going until the model stops calling tools.
