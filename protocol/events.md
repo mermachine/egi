@@ -26,14 +26,28 @@ Sent immediately after a successful `hello` from the agent.
     "job": "ACN",
     "level": 4
   },
-  "mode": "solo" | "coop"
+  "mode": "solo" | "coop",
+  "driver": "egi" | "human"
 }
 ```
 
 ### `mode_change`
-The human-available toggle flipped.
+The supervision posture flipped — whether a human is supervising. Gates whether
+egi will *start* combat/duty content.
 ```json
 { "type": "mode_change", "timestamp": "...", "mode": "solo" | "coop" }
+```
+
+### `driver_change`
+Who holds the wheel changed. `mode` and `driver` are **orthogonal**: `mode` is the
+standing supervision posture; `driver` is who is issuing actions *right now*. When
+`driver` is `"human"`, egi's **write** commands (`move_to`, `interact`,
+`menu_select`, …) are suspended — the human has taken manual control — and any
+in-flight movement is cancelled. Perception keeps streaming throughout: egi still
+experiences its body while being piloted. Meta commands (`query`, `request_mode`,
+`call_human`, `stop`) are still honored. Flip back to `"egi"` to resume autonomy.
+```json
+{ "type": "driver_change", "timestamp": "...", "driver": "egi" | "human" }
 ```
 
 ## World perception
@@ -327,7 +341,7 @@ so the agent can match request ↔ response.
   "timestamp": "...",
   "commandId": "...",
   "status": "accepted" | "rejected" | "completed" | "failed",
-  "code": "blocked_by_safety" | "unknown_command" | "needs_human" | "...",
+  "code": "blocked_by_safety" | "unknown_command" | "needs_human" | "human_driving" | "...",
   "detail": "human-readable explanation",
   "data": { "...": "..." }
 }
@@ -336,7 +350,8 @@ so the agent can match request ↔ response.
 `code` is a **machine-readable** reason, present on `rejected`/`failed` (and
 allowed elsewhere): `blocked_by_safety` is a mode/matrix denial,
 `unknown_command` an unrecognized type, `needs_human` a `request_mode` widening
-only a human can grant. `detail` is the human-readable gloss. `data` carries a
+only a human can grant, `human_driving` a write command refused because the human
+currently holds the wheel (see `driver_change`). `detail` is the human-readable gloss. `data` carries a
 **structured result** — e.g. a `query`'s answer — and is absent when there's
 nothing to return.
 
