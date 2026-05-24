@@ -25,66 +25,72 @@ egi/
 └── docs/          # research-notes.md, etc.
 ```
 
-## Status as of last edit (2026-05-23)
+## Status as of last edit (2026-05-24)
 
-**Narrative core landed, validated live, and committed.** Two commits on
-`feature/phase2-commands` (build/test green: TS `tsc` + 11 vitest; plugin
-0/0; **not yet pushed**):
-- `ee5309d` — Phase 2 protocol: the wire reshape (`events.md`) + the TS
-  types/mock/tests, agent-runner `formatter.ts`, and the `capture.mjs` tap.
-- `57acc38` — Phase 2 plugin: the producers (`Wire.cs` records,
-  `PerceptionPump` accumulator + danger reflex, `Plugin.cs` modeProvider)
-  + the `EnsureBootstrapped` crash fix.
+**Phase 2 command layer landed — the egi moves, interacts, and reads NPC
+dialogue, all live-verified on the game.** 14 commits on
+`feature/phase2-commands` (`ee5309d`..`a5c0aa2`), green but **NOT pushed**
+(local only — back it up).
 
-**Consumer-side HUD (the next commit after those two).** `@egi/client` gained
-`status.ts`: `StatusModel` folds the ambient events (welcome / mode_change /
-zone_change / location / entity_nearby / combat_state / hp_changed) into a
-`Status` snapshot, and `renderHud` stamps the compact block
-(`[you are]` / `[where]` / `[near]`, + `[combat]` only in combat) that the
-runner staples to the top of each agent turn. 10 vitest cases; wired into the
-agent-runner sketch. This is the consumer half of the "semi-ephemeral status"
-design in `events.md` — the producer half (change-only ambient emission) shipped
-in `57acc38`. Default `maxNamed` is 3; pass `{ maxNamed: 1 }` for the terse look.
+Live-verified this phase (driven from `client-ts/scripts/send.mjs`, watched over
+the bridge — game on this Windows box, egi as a dev plugin, loopback/no-secret,
+vnavmesh installed):
 
-**Phase-2 direction decided this session: HUD first, commands next.**
-- The `chat` command is **cut from the first command slice** — the agent's
-  private thoughts belong to the mind (the runner), not routed through the
-  body's bridge just to hit a log. `chat` returns later as the genuinely
-  dangerous coop feature (`/say` reaching a real player) it actually is.
-- Ambient state (current zone, position, who's nearby) lives in the **HUD**,
-  not as `query` calls; `query` is reserved for bulky pulls (inventory,
-  equipped).
-- Agreed `command_ack` protocol changes, **queued for the command harness**
-  (NOT yet written — premature ahead of the commands): add a `code` field +
-  a structured `data` field, and lock in the two-phase
-  `accepted → completed/failed` ack model.
+- **Command harness.** Inbound `Channel` on `EgiServer` → recv enqueues (no
+  game-state work there) → `CommandDispatcher.Tick()` drains on the framework
+  tick → `CommandSafety` gate (the commands.md allow/deny matrix; knows the whole
+  vocabulary, so unknown ≠ not_implemented) → executor → `command_ack`. Two-phase
+  acks (`accepted → completed/failed`) for async commands; `command_ack` carries
+  `code` + structured `data`.
+- **`request_mode`** — coop→solo honored, solo→coop → `needs_human`. One
+  `ModeHolder` is the single source of truth (server + pump + dispatcher read it).
+- **`call_human`** → `help_requested` event. The consumer owns the out-of-band
+  ping (the human is away in solo). It's a first-class signal, not a rejected
+  request_mode.
+- **`move_to` / `stop`** via vnavmesh IPC (`NavmeshIpc` wrapper — fails closed
+  if vnavmesh absent, never crashes the game thread). `MovementController` owns
+  the async lifecycle: arrival / no_path / stuck / combat-abort / supersede.
+- **`interact`** — resolve the *nearest* entity by name, navigate into range
+  (`PathfindAndMoveCloseTo`), fire `TargetSystem.InteractWithObject`. Re-resolve
+  by **GameObjectId, NOT EntityId** (event NPCs all share EntityId `0xE0000000`,
+  so an EntityId lookup grabs the wrong NPC). First FFXIVClientStructs
+  integration: `AllowUnsafeBlocks` + `FFXIVClientStructs` + `InteropGenerator.Runtime`
+  refs.
+- **NPC dialogue reading** — `PerceptionPump.TickTalkAddon` reads `AddonTalk`
+  (speaker `AtkTextNode220`, body `AtkTextNode228`, per TextToTalk) each frame and
+  feeds the existing dialogue scene-block producer; SeString control payloads
+  stripped to clean prose. Skipped during cutscenes (those use the NPCDialogue
+  chat channel). **Reads page 1 only — does NOT advance yet.**
 
-What landed:
+Earlier this phase (committed): protocol reshape (`ee5309d`: dialogue scene
+blocks, cutscene token-chunks, `danger`, ambient location/entity) + plugin
+producers (`57acc38`); the consumer HUD (`a05ef6d`: `@egi/client` `status.ts` —
+`StatusModel` + `renderHud` → the `[you are]/[where]/[near]` block). `danger` is
+build-only (trial char can't reach hostiles).
 
-- **New perception producers** (`Perception/PerceptionPump.cs`, `Bridge/Wire.cs`):
-  - `dialogue` + `cutscene`: sourced from the `NPCDialogue` chat channel, routed
-    cutscene-vs-dialogue by the cutscene `ConditionFlag`, accumulated into **scene
-    blocks** (one event per conversation; cutscenes flushed in ~500-token chunks,
-    never per-line). **Confirmed working on the live game** — so the
-    FFXIVClientStructs Talk-addon rewrite is NOT urgent; it's only needed for
-    dialogue *options* and `quest_update`.
-  - `danger`: the "RUN AWAY" reflex, solo-mode only — fires on `combat_started`,
-    `hostile_in_range`, `low_hp`. `response:"alert"` today; `"fleeing"` (+ a flee
-    destination) arrives with the movement layer. **Untested** — the trial char
-    can't reach hostiles yet.
-  - `location` / `entity_nearby`: now **ambient status, emitted on-change only**
-    (location on movement, entity on set-change), suppressed during cutscenes.
-    Idle = silence (was ~32 events/min). The consumer-side semi-ephemeral status
-    assembly (snapshot stapled to the turn, retained on significant change) is
-    *designed* in `events.md` but not built in the runner yet.
-  - Fixed a **"not on main thread" crash** on reload-while-logged-in: initial
-    game-state reads deferred to the first framework tick (`EnsureBootstrapped`).
-- **Live-test tap**: `client-ts/scripts/capture.mjs` pretty-prints the event
-  stream and auto-reconnects across plugin reloads. This is how the above was
-  validated (game on this Windows box, plugin as a dev plugin, loopback/no-secret).
-- **Deferred (need FFXIVClientStructs)**: `quest_update` producer, dialogue
-  `options`, `emote_received` — records + seams exist in `Wire.cs`, producers don't.
-- **`examples/agent-runner/`** still a draft; `formatter.ts` updated to the new shapes.
+**Resume here (next session):**
+
+- **Task 12 — dialogue advancing. MODEL A is decided:** the plugin auto-advances
+  the Talk window, accumulating the *whole* conversation into one scene block,
+  waking the agent only at a choice (→ `menu_select`) or scene end. Then
+  `menu_select` (SelectString) + quest accept/complete (JournalAccept /
+  JournalResult). Crib **TextAdvance** for the confirm mechanism. ⚠️ Auto-advance
+  fires UI input and would hit ANY Talk box — needs a gate (engage only when the
+  agent is driving) so it never hijacks a human's own dialogue.
+- **Task 13** — read the quest *offer* text + objectives (JournalAccept UI +
+  QuestManager); the offer window is addon UI, currently invisible to egi.
+- **Task 11** — the runner / brain: turn `examples/agent-runner` from sketch into
+  the autonomous perceive→decide→act loop with an MSQ/explore goal prompt.
+- **Task 14** — `entity_nearby` id → GameObjectId (so the agent can address NPCs
+  by id, not just name).
+
+Dev/test pointers: drive with `send.mjs` (`move x y z`, `interact <name>`,
+`mode coop`, `help <reason>`, `--watch`, `--listen N`); observe with
+`capture.mjs`. **After a rebuild, reload SLOW** (disable → wait for the bridge
+to drop → enable) — a quick toggle loads a cached assembly. ToS posture was
+revised this phase (see the "ToS posture" section): "no unattended cyclic
+repetition" replaced "no combat ever"; egi conducts combat via a delegated
+rotation plugin, never authors it.
 
 ### Phase 1 baseline (earlier)
 
