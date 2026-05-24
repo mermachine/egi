@@ -41,7 +41,8 @@ public sealed class Plugin : IDalamudPlugin
         IObjectTable objectTable,
         IDataManager dataManager,
         IFramework framework,
-        ICondition condition)
+        ICondition condition,
+        IGameGui gameGui)
     {
         this.pluginInterface = pluginInterface;
         this.chatGui = chatGui;
@@ -90,7 +91,7 @@ public sealed class Plugin : IDalamudPlugin
             var dispatcher = new CommandDispatcher(this.server, mode, movement, log);
 
             this.perception = new PerceptionPump(
-                clientState, objectTable, dataManager, chatGui, framework, condition, log, this.server,
+                clientState, objectTable, dataManager, chatGui, gameGui, framework, condition, log, this.server,
                 mode, dispatcher);
             this.server.Start();
             this.chatGui.Print($"[egi] online — bridge listening on {server.BoundAddress} " +

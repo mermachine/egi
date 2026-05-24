@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Dalamud.Game.Chat;
 using Dalamud.Game.ClientState.Conditions;
@@ -10,6 +11,8 @@ using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Game.Text;
 using Dalamud.Plugin.Services;
 using Egi.Bridge;
+using FFXIVClientStructs.FFXIV.Client.UI;
+using FFXIVClientStructs.FFXIV.Component.GUI;
 using LSheets = Lumina.Excel.Sheets;
 
 namespace Egi.Perception;
@@ -37,6 +40,7 @@ internal sealed class PerceptionPump : IDisposable
     private readonly IObjectTable objectTable;
     private readonly IDataManager dataManager;
     private readonly IChatGui chatGui;
+    private readonly IGameGui gameGui;
     private readonly IFramework framework;
     private readonly ICondition condition;
     private readonly IPluginLog log;
@@ -89,6 +93,9 @@ internal sealed class PerceptionPump : IDisposable
     private DateTime lastNarrativeLineAt = DateTime.MinValue;
     private bool wasInCutscene;
 
+    /// <summary>Last Talk-addon line read, so each distinct line is fed once.</summary>
+    private string lastTalkText = "";
+
     // --- danger: the "RUN AWAY" reflex (solo-mode only) ---
 
     /// <summary>A hostile this close (or closer) while solo trips a danger alert.</summary>
@@ -112,6 +119,7 @@ internal sealed class PerceptionPump : IDisposable
         IObjectTable objectTable,
         IDataManager dataManager,
         IChatGui chatGui,
+        IGameGui gameGui,
         IFramework framework,
         ICondition condition,
         IPluginLog log,
@@ -123,6 +131,7 @@ internal sealed class PerceptionPump : IDisposable
         this.objectTable = objectTable;
         this.dataManager = dataManager;
         this.chatGui = chatGui;
+        this.gameGui = gameGui;
         this.framework = framework;
         this.condition = condition;
         this.log = log;
@@ -409,6 +418,7 @@ internal sealed class PerceptionPump : IDisposable
             dispatcher.Tick();
             TickLocationAndEntities();
             TickHp();
+            TickTalkAddon();
             TickNarrative();
         }
         catch (Exception ex)
@@ -689,6 +699,53 @@ internal sealed class PerceptionPump : IDisposable
     private bool IsInCutscene() =>
         condition[ConditionFlag.OccupiedInCutSceneEvent]
         || condition[ConditionFlag.WatchingCutscene];
+
+    /// <summary>
+    /// Read the standalone Talk dialogue box (AddonTalk) and feed each new line
+    /// into the narrative accumulator. This is the addon-direct path: a
+    /// single-NPC Talk window does NOT reliably hit the NPCDialogue chat channel
+    /// (the one OnChatMessage reads), so without this an agent-opened
+    /// conversation is invisible. Cutscenes DO go through that channel, so we
+    /// skip the addon during them to avoid double-emitting. Field accesses
+    /// (AtkTextNode220 = speaker, AtkTextNode228 = body) per FFXIVClientStructs /
+    /// TextToTalk's reader.
+    /// </summary>
+    private unsafe void TickTalkAddon()
+    {
+        if (IsInCutscene()) return;
+
+        var addonPtr = gameGui.GetAddonByName("Talk", 1);
+        if (addonPtr.Address == nint.Zero) { lastTalkText = ""; return; }
+
+        var addon = (AddonTalk*)addonPtr.Address;
+        if (!addon->AtkUnitBase.IsVisible) { lastTalkText = ""; return; }
+
+        var text = ReadTextNode(addon->AtkTextNode228);
+        if (string.IsNullOrEmpty(text)) return;
+        if (text == lastTalkText) return; // same line still on screen — feed once
+        lastTalkText = text;
+
+        var speaker = ReadTextNode(addon->AtkTextNode220);
+        AccumulateNarrative(string.IsNullOrWhiteSpace(speaker) ? null : speaker, text);
+    }
+
+    /// <summary>SeString control payload: START (0x02) … END (0x03). Strip non-greedily.</summary>
+    private static readonly Regex SeStringPayload = new((char)0x02 + ".*?" + (char)0x03, RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static unsafe string ReadTextNode(AtkTextNode* node)
+    {
+        if (node == null) return "";
+        var raw = node->NodeText.ToString();
+        if (string.IsNullOrEmpty(raw)) return "";
+
+        // Utf8String.ToString() leaks SeString control payloads (line breaks,
+        // formatting) as raw 0x02…0x03 byte runs. The node text is already
+        // rendered (names substituted in), so stripping the payloads and
+        // normalizing whitespace yields the clean visible text.
+        raw = SeStringPayload.Replace(raw, " ");
+        raw = raw.Replace("\r", " ").Replace("\n", " ");
+        return Regex.Replace(raw, " +", " ").Trim();
+    }
 
     /// <summary>Rough token estimate (chars/4) for the cutscene chunk budget.</summary>
     private static int EstimateTokens(List<DialogueLine> lines)
