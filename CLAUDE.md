@@ -68,6 +68,28 @@ producers (`57acc38`); the consumer HUD (`a05ef6d`: `@egi/client` `status.ts` �
 `StatusModel` + `renderHud` → the `[you are]/[where]/[near]` block). `danger` is
 build-only (trial char can't reach hostiles).
 
+**The brain landed — OFFLINE-verified (overnight 2026-05-24).** `examples/agent-runner`
+is now a real package, not a sketch: the autonomous perceive→decide→act loop that
+lets a Claude model inhabit the egi (commit `7a0a1e0`). Plus a TS-client catch-up —
+`@egi/client` now speaks the plugin's driver protocol (`driver_change`,
+`welcome.driver`) and can send `call_human` (commit `2ddc952`). Both green, but the
+runner is **verified only against `MockEgiServer`, NOT yet on the game** — that's the
+new live gate (docs/live-verify.md → "agent-runner end-to-end").
+
+- **Decider seam.** The loop talks to a `Decider`, not Anthropic directly:
+  `AnthropicDecider` (Opus 4.7 default via `EGI_MODEL`, adaptive thinking + effort,
+  prompt caching, summarized thinking → journal) vs `ScriptedDecider` (deterministic,
+  offline). That seam is *why* the loop is provable without a key or the game.
+- **The loop.** World-prompts-agent wake/buffer; `CommandDispatcher` awaits the
+  TERMINAL ack (accepted is interim; fails closed on timeout) and feeds it back as the
+  tool_result; one turn in flight. **Idle initiative** offers a fresh decision when
+  quiet — re-decided each time, never a loop primitive (the "no unattended cyclic
+  repetition" line, in the shape of the code). **Driver gate** suspends write tools
+  client-side when `driver=="human"`. **Combat is structurally absent** — no attack
+  tool; a decider that tries one gets `unknown_tool`, never a wire command.
+- Run it now, no game/no key: `cd examples/agent-runner && npm i && npm run build &&
+  npm run demo`. Real run: `ANTHROPIC_API_KEY=… npm start` (model via `EGI_MODEL`).
+
 **Resume here (next session):**
 
 - **Task 12 — dialogue advancing. MODEL A is decided:** the plugin auto-advances
@@ -102,8 +124,12 @@ build-only (trial char can't reach hostiles).
   See tasks #1–#6 in the task list for the full breakdown.
 - **Task 13** — read the quest *offer* text + objectives (JournalAccept UI +
   QuestManager); the offer window is addon UI, currently invisible to egi.
-- **Task 11** — the runner / brain: turn `examples/agent-runner` from sketch into
-  the autonomous perceive→decide→act loop with an MSQ/explore goal prompt.
+- **Task 11 — DONE (offline).** The runner / brain landed: `examples/agent-runner`
+  is the autonomous perceive→decide→act loop with an MSQ/explore goal, verified
+  against `MockEgiServer`. What's left is the **live** test — a real Claude
+  driving the egi on the game — batched into docs/live-verify.md. (Non-blocking
+  future polish: server-side compaction to replace the simple history-window trim
+  for very long overnight runs.)
 - **Task 14** — `entity_nearby` id → GameObjectId (so the agent can address NPCs
   by id, not just name).
 

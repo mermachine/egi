@@ -64,6 +64,47 @@ controls. `DriverHolder` ("egi"|"human"), orthogonal to solo/coop mode.
 
 ---
 
+## Task 7 — agent-runner end-to-end: a real Claude inhabiting the egi  *(offline-verified vs MockEgiServer; NOT yet on the game)*
+
+The brain (`examples/agent-runner`). The whole loop is green against the mock and
+`npm run demo` plays a full offline mini-session — but a real Claude driving the
+real body over the bridge has never run. This is the headline morning test.
+
+**Prereqs:** game up with the dev plugin (loopback/no-secret is fine); a funded
+`ANTHROPIC_API_KEY`. Then:
+`cd examples/agent-runner && npm i && npm run build && ANTHROPIC_API_KEY=… npm start`
+(model via `EGI_MODEL`, default `claude-opus-4-7`). Watch the live stdout and the
+`egi-journal/*.md` it writes. Keep `/egi status` handy.
+
+- [ ] **Connect + orient.** Runner connects, gets `welcome`, and the journal shows
+      the egi orienting in character (right name/world/job from the live `welcome`).
+- [ ] **Reads + answers dialogue.** Walk it to (or `interact` toward) an NPC with a
+      one-page line + a choice → a `dialogue` event wakes the runner and it answers
+      with `menu_select`. (Multi-page advancing is Task 12/plugin-side; here just
+      confirm page-1 + a choice round-trips.)
+- [ ] **Acts autonomously.** The runner issues `interact <name>` on its own; the
+      body walks + engages; the two-phase ack (`accepted`→`completed`) shows up as a
+      tool_result in the journal (look for "✓ … completed").
+- [ ] **Idle initiative, no grind.** Leave it alone past `EGI_IDLE_MS` (default 45s)
+      → it takes a fresh action or rests. Over several idles it should NOT repeat the
+      same action mechanically. (Lower `--idle-ms` to test faster.)
+- [ ] **Driver gate, live.** Mid-run, `/egi driver human` → the runner's next write
+      is suspended (journal: `human_driving`, no command on the wire) AND perception
+      keeps flowing in the journal. `/egi driver egi` → it acts again.
+- [ ] **`call_human`.** Confirm the path end-to-end: runner issues `call_human` →
+      `help_requested` on the stream (watch `capture.mjs` in a second terminal, or
+      the journal's result line).
+- [ ] **Reconnect across a plugin reload.** Reload the plugin SLOW mid-run → the
+      runner reconnects, re-orients on the fresh `welcome`, and the conversation
+      continuity is preserved (it remembers the session).
+- [ ] **Caching sanity.** Journal `usage` lines show `cache-read` growing turn over
+      turn (the rolling breakpoint is working) — not full-price every turn.
+
+> ⚠️ This depends on the **Task 1 human-driver gate** being live-verified too (the
+> runner's client-side suspend mirrors the plugin's). Do Task 1 first, then this.
+
+---
+
 ## Future tasks (append as built)
 
 Tasks #2–#6 (auto-advance, dialogue flush rework, decision-point handoff,
