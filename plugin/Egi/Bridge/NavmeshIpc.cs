@@ -1,0 +1,72 @@
+using System;
+using System.Numerics;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Ipc;
+using Dalamud.Plugin.Services;
+
+namespace Egi.Bridge;
+
+/// <summary>
+/// Thin, defensive wrapper over the vnavmesh plugin's IPC surface
+/// (github.com/awgil/ffxiv_navmesh). vnavmesh is a separate, optional plugin,
+/// so every call is wrapped: if it isn't installed — or the mesh isn't built
+/// for the current zone — we degrade to a graceful "unavailable" (logged once)
+/// instead of throwing into the game thread.
+///
+/// IPC keys + signatures are taken from vnavmesh's IPCProvider. If they drift in
+/// a future vnavmesh version, calls here fail closed (caught), so the worst case
+/// is "movement reports unavailable", never a crash. The keys are the single
+/// thing to re-verify against the installed build during live testing.
+/// </summary>
+internal sealed class NavmeshIpc
+{
+    private readonly IPluginLog log;
+    private readonly ICallGateSubscriber<bool> navIsReady;
+    private readonly ICallGateSubscriber<Vector3, bool, bool> simpleMoveTo;
+    private readonly ICallGateSubscriber<bool> simpleMoveInProgress;
+    private readonly ICallGateSubscriber<bool> pathIsRunning;
+    private readonly ICallGateSubscriber<object> pathStop;
+    private bool warned;
+
+    public NavmeshIpc(IDalamudPluginInterface pi, IPluginLog log)
+    {
+        this.log = log;
+        navIsReady = pi.GetIpcSubscriber<bool>("vnavmesh.Nav.IsReady");
+        simpleMoveTo = pi.GetIpcSubscriber<Vector3, bool, bool>("vnavmesh.SimpleMove.PathfindAndMoveTo");
+        simpleMoveInProgress = pi.GetIpcSubscriber<bool>("vnavmesh.SimpleMove.PathfindInProgress");
+        pathIsRunning = pi.GetIpcSubscriber<bool>("vnavmesh.Path.IsRunning");
+        pathStop = pi.GetIpcSubscriber<object>("vnavmesh.Path.Stop");
+    }
+
+    /// <summary>Navmesh loaded and ready to path. False (caught) if vnavmesh is absent.</summary>
+    public bool IsReady() => Try(() => navIsReady.InvokeFunc(), false);
+
+    /// <summary>Pathfind to dest and start walking. Returns whether movement started.</summary>
+    public bool PathfindAndMoveTo(Vector3 dest, bool fly) =>
+        Try(() => simpleMoveTo.InvokeFunc(dest, fly), false);
+
+    /// <summary>True while vnavmesh is actively pathfinding or following a path.</summary>
+    public bool Busy() =>
+        Try(() => simpleMoveInProgress.InvokeFunc(), false) ||
+        Try(() => pathIsRunning.InvokeFunc(), false);
+
+    /// <summary>Halt any current movement. Safe to call when nothing is moving.</summary>
+    public void Stop()
+    {
+        try { pathStop.InvokeAction(); }
+        catch (Exception ex) { WarnOnce(ex); }
+    }
+
+    private T Try<T>(Func<T> f, T fallback)
+    {
+        try { return f(); }
+        catch (Exception ex) { WarnOnce(ex); return fallback; }
+    }
+
+    private void WarnOnce(Exception ex)
+    {
+        if (warned) return;
+        log.Warning(ex, "egi: vnavmesh IPC unavailable — is the ffxiv_navmesh plugin installed and loaded?");
+        warned = true;
+    }
+}

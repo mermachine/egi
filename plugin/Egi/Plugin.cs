@@ -79,9 +79,15 @@ public sealed class Plugin : IDalamudPlugin
                 characterProvider: () => this.perception?.CharacterSnapshot ?? StubCharacter(),
                 mode: mode);
 
+            // Movement rides vnavmesh (a separate, optional plugin) via IPC;
+            // NavmeshIpc degrades gracefully if it isn't installed. MovementController
+            // owns the async move_to lifecycle; the dispatcher delegates to it.
+            var navmesh = new NavmeshIpc(this.pluginInterface, log);
+            var movement = new MovementController(navmesh, objectTable, condition, log);
+
             // Drains the server's inbound command queue on the pump's framework
             // tick. Built between the two so the pump can call it.
-            var dispatcher = new CommandDispatcher(this.server, mode, log);
+            var dispatcher = new CommandDispatcher(this.server, mode, movement, log);
 
             this.perception = new PerceptionPump(
                 clientState, objectTable, dataManager, chatGui, framework, condition, log, this.server,

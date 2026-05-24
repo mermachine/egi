@@ -25,18 +25,24 @@ internal sealed class CommandDispatcher
 {
     private readonly EgiServer server;
     private readonly ModeHolder mode;
+    private readonly MovementController movement;
     private readonly IPluginLog log;
 
-    public CommandDispatcher(EgiServer server, ModeHolder mode, IPluginLog log)
+    public CommandDispatcher(EgiServer server, ModeHolder mode, MovementController movement, IPluginLog log)
     {
         this.server = server;
         this.mode = mode;
+        this.movement = movement;
         this.log = log;
     }
 
-    /// <summary>Dispatch every queued command. Framework thread only.</summary>
-    public void Drain()
+    /// <summary>
+    /// Per-frame tick: advance any in-flight async command (movement), then
+    /// dispatch everything newly queued. Framework thread only.
+    /// </summary>
+    public void Tick()
     {
+        movement.Tick();
         while (server.InboundReader.TryRead(out var item))
         {
             var (session, payload) = item;
@@ -74,6 +80,14 @@ internal sealed class CommandDispatcher
 
         switch (type)
         {
+            case "move_to":
+                movement.BeginMoveTo(session, id, command);
+                break;
+
+            case "stop":
+                movement.Stop(session, id);
+                break;
+
             case "request_mode":
                 ExecuteRequestMode(session, id, command);
                 break;
@@ -82,9 +96,9 @@ internal sealed class CommandDispatcher
                 ExecuteCallHuman(session, id, command);
                 break;
 
-            // Recognized and allowed, but no executor yet. Movement (move_to /
-            // stop) is the next to land; until then, an honest not_implemented
-            // rather than silent acceptance.
+            // Recognized and allowed, but no executor yet (follow, interact,
+            // menu_select, dismiss_dialog, emote, posture, query). Honest
+            // not_implemented rather than silent acceptance.
             default:
                 Ack(session, id, "rejected", code: "not_implemented",
                     detail: $"command \"{type}\" is recognized but not yet handled by this build");

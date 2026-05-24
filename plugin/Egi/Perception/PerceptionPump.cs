@@ -403,9 +403,10 @@ internal sealed class PerceptionPump : IDisposable
         try
         {
             EnsureBootstrapped();
-            // Drain agent commands first, so their effects (e.g. a mode change)
-            // are visible to this same frame's perception + danger gating.
-            dispatcher.Drain();
+            // Tick the command dispatcher: advance any in-flight movement and
+            // dispatch newly queued commands, so their effects (a mode change,
+            // an arrival) are visible to this same frame's perception + gating.
+            dispatcher.Tick();
             TickLocationAndEntities();
             TickHp();
             TickNarrative();
