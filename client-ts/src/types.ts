@@ -5,6 +5,15 @@ export const PROTOCOL_VERSION = 1;
 
 export type Mode = "solo" | "coop";
 
+/**
+ * Who currently holds the wheel. **Orthogonal to `Mode`:** mode is the standing
+ * supervision posture (is a human watching?), driver is who is issuing actions
+ * *right now*. When the driver is "human", egi's write commands are suspended —
+ * the human has taken manual control — but perception keeps streaming. See
+ * protocol/events.md `driver_change`.
+ */
+export type Driver = "egi" | "human";
+
 export interface Character {
   name: string;
   world: string;
@@ -60,11 +69,25 @@ export interface WelcomeEvent extends BaseEvent {
   protocolVersion: number;
   character: Character;
   mode: Mode;
+  /** Who holds the wheel at connect time. See {@link Driver}. */
+  driver: Driver;
 }
 
 export interface ModeChangeEvent extends BaseEvent {
   type: "mode_change";
   mode: Mode;
+}
+
+/**
+ * Who holds the wheel changed. When `driver` is "human", egi's *write* commands
+ * (move_to, interact, menu_select, …) are suspended and any in-flight movement
+ * is cancelled; perception keeps streaming and meta commands (query,
+ * request_mode, call_human, stop) are still honored. Flip back to "egi" to
+ * resume autonomy. Orthogonal to `mode_change`.
+ */
+export interface DriverChangeEvent extends BaseEvent {
+  type: "driver_change";
+  driver: Driver;
 }
 
 export interface ZoneChangeEvent extends BaseEvent {
@@ -224,6 +247,7 @@ export interface CommandAckEvent extends BaseEvent {
 export type EgiEvent =
   | WelcomeEvent
   | ModeChangeEvent
+  | DriverChangeEvent
   | ZoneChangeEvent
   | LocationEvent
   | EntityNearbyEvent
@@ -344,7 +368,8 @@ export type EgiCommand =
   | ChatSendCommand
   | PostureCommand
   | QueryCommand
-  | RequestModeCommand;
+  | RequestModeCommand
+  | CallHumanCommand;
 
 export type EgiCommandType = EgiCommand["type"];
 

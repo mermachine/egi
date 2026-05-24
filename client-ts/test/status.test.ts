@@ -19,6 +19,7 @@ const welcome: WelcomeEvent = {
   protocolVersion: 1,
   character: { name: "Sho Tani", world: "Leviathan", dataCenter: "Primal", job: "ACN", level: 1 },
   mode: "solo",
+  driver: "egi",
 };
 
 const inLimsa: ZoneChangeEvent = {

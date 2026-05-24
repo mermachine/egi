@@ -4,6 +4,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import {
   ChatChannel,
   Character,
+  Driver,
   EgiCommand,
   EgiEvent,
   HelloCommand,
@@ -21,6 +22,8 @@ export interface MockEgiServerOptions {
   character?: Character;
   /** Initial mode. */
   mode?: Mode;
+  /** Initial driver (who holds the wheel). Defaults to "egi". */
+  driver?: Driver;
   /**
    * How long a newly-connected socket has to send a valid `hello` before it
    * is closed. Until a socket completes the handshake it is not promoted to
@@ -66,6 +69,7 @@ export class MockEgiServer extends EventEmitter {
   private readonly secret: string;
   private character: Character;
   private mode: Mode;
+  private driver: Driver;
   private readonly preferredPort: number;
   private readonly handshakeTimeoutMs: number;
 
@@ -75,6 +79,7 @@ export class MockEgiServer extends EventEmitter {
     this.secret = opts.secret ?? "";
     this.character = opts.character ?? DEFAULT_CHARACTER;
     this.mode = opts.mode ?? "solo";
+    this.driver = opts.driver ?? "egi";
     this.handshakeTimeoutMs = opts.handshakeTimeoutMs ?? 10_000;
   }
 
@@ -174,6 +179,12 @@ export class MockEgiServer extends EventEmitter {
     this.emitEvent({ type: "mode_change", mode });
   }
 
+  /** Convenience: change driver and emit a driver_change event. */
+  setDriver(driver: Driver): void {
+    this.driver = driver;
+    this.emitEvent({ type: "driver_change", driver });
+  }
+
   // -------- Convenience scenario helpers, useful in tests / dev --------
 
   simulateNpcGreeting(speaker = "Tataru", text = "Welcome back! How was your day?"): void {
@@ -252,6 +263,7 @@ export class MockEgiServer extends EventEmitter {
       protocolVersion: PROTOCOL_VERSION,
       character: this.character,
       mode: this.mode,
+      driver: this.driver,
     };
     ws.send(JSON.stringify(welcome));
   }

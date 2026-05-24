@@ -69,9 +69,11 @@ function render(ev) {
   switch (ev.type) {
     case "welcome": {
       const c = ev.character || {};
-      return `${bold("welcome")} — ${cyan(c.name)} ${c.job} lv${c.level} · mode=${yellow(ev.mode)}`;
+      const drv = ev.driver ? ` · driver=${ev.driver === "human" ? red(ev.driver) : yellow(ev.driver)}` : "";
+      return `${bold("welcome")} — ${cyan(c.name)} ${c.job} lv${c.level} · mode=${yellow(ev.mode)}${drv}`;
     }
     case "mode_change": return `${bold("mode_change")} → ${yellow(ev.mode)}`;
+    case "driver_change": return `${bold("driver_change")} → ${ev.driver === "human" ? red(bold(ev.driver)) + " (egi benched)" : yellow(ev.driver)}`;
     case "zone_change": return `${bold("zone_change")} → ${cyan(ev.to)}`;
     case "location": return dim(`location (${ev.x?.toFixed(1)}, ${ev.y?.toFixed(1)}, ${ev.z?.toFixed(1)}) ${ev.zone}`);
     case "entity_nearby": {

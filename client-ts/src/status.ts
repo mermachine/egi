@@ -22,7 +22,7 @@
 // *not* this module's job — those already arrive as waking events
 // (`zone_change`, `danger`). The HUD is purely the ephemeral now.
 
-import type { Character, Mode, Entity, EgiEvent } from "./types.js";
+import type { Character, Mode, Driver, Entity, EgiEvent } from "./types.js";
 
 export interface Position {
   x: number;
@@ -54,6 +54,8 @@ export interface NearbySummary {
 export interface Status {
   character: Character | null;
   mode: Mode | null;
+  /** Who holds the wheel. "human" means egi's write commands are suspended. */
+  driver: Driver | null;
   zone: string | null;
   position: Position | null;
   nearby: NearbySummary | null;
@@ -92,6 +94,7 @@ function freshStatus(): Status {
   return {
     character: null,
     mode: null,
+    driver: null,
     zone: null,
     position: null,
     nearby: null,
@@ -121,10 +124,15 @@ export class StatusModel {
       case "welcome":
         this._status.character = event.character;
         this._status.mode = event.mode;
+        this._status.driver = event.driver;
         break;
 
       case "mode_change":
         this._status.mode = event.mode;
+        break;
+
+      case "driver_change":
+        this._status.driver = event.driver;
         break;
 
       case "zone_change":
@@ -207,8 +215,12 @@ export function renderHud(status: Readonly<Status>, opts: RenderHudOptions = {})
 
   if (status.character) {
     const c = status.character;
-    const id = `${c.name} · ${c.job} ${c.level}`;
-    lines.push(row("[you are]", status.mode ? `${id} · ${status.mode}` : id));
+    let id = `${c.name} · ${c.job} ${c.level}`;
+    if (status.mode) id += ` · ${status.mode}`;
+    // Driver is the assumed-default when egi; only worth a line when the human
+    // has taken the wheel and egi's actions are suspended (it's still perceiving).
+    if (status.driver === "human") id += ` · ⏸ human at the wheel (your actions suspended)`;
+    lines.push(row("[you are]", id));
   }
 
   if (status.zone || status.position) {
