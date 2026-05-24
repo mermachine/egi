@@ -133,14 +133,37 @@ What landed:
 - Dalamud only attaches *post-login*. Character creator and lobby are
   unreachable from the plugin. (See ARCHITECTURE → "Character creation".)
 
-## ToS posture — do not drift
+## ToS posture — the line, and why it moved (updated 2026-05-23)
 
-- **No combat automation. Ever.** The command set is structurally
-  incapable of expressing it; keep it that way. If anyone (me, future-me,
-  a contributor) proposes a "small" combat helper, the answer is no.
-- **No party/duty queue automation in solo_mode.** That door stays
-  closed structurally — see ARCHITECTURE "Open questions".
-- Phase 1 is read-only. Phase 2 adds non-combat inputs only.
+This used to read "no combat automation, ever" (an over-cautious early framing).
+We updated it deliberately. The real ban risk isn't combat-as-a-category — SE
+enforcement is **player-report driven + crude pattern detection** (absurd-duration
+grinding, stuck-on-a-rock-for-hours). So the invariant that actually matters:
+
+- **No unattended cyclic repetition.** The thing we refuse is the mindless grind
+  loop — farming on a timer, roulettes in cycles. egi is an inhabitant making
+  conscious, bounded choices, never a process in a cycle. There is deliberately
+  **no agent-side "repeat N times" / loop primitive**; the agent re-decides each
+  run. *This is the structural guard now — it replaces "no combat commands."*
+- **egi conducts combat, never authors it.** Its own command set stays
+  combat-free (non-Turing-complete wrt rotations). When egi fights, combat is
+  **delegated to a rotation plugin via IPC** — the vnavmesh pattern: borrow a
+  limb, don't grow one. (Also the agent has no real-time reflexes to do it
+  itself; delegation is both safer and truer to the design.)
+- **Don't look mindless; no public hijinks.** The two report triggers are looking
+  like a bot to strangers and causing public incidents. So: **no random Duty
+  Finder parties.** OK: Trust / NPC "Duty Support" dungeons (no observers), solo
+  gathering (low-visibility), and custom premade parties with consenting friends.
+- **Supervised, with an escape hatch.** Combat/duty starts human-present (coop)
+  and capped per session. `call_human` + `danger` are the antidote to the
+  stuck-on-a-rock failure — an egi that asks for help beats a blind bot.
+- **Story & experience are the point, not resources.** Goals are MSQ / story /
+  exploration. This is *why* in-duty dialogue + cutscene text must render to egi
+  — no story rendered, no reason to run the content.
+
+Phase 1 was read-only; Phase 2 adds non-combat inputs + (soon) delegated,
+supervised, non-cyclic content. The one thing to never add: a loop/scheduler that
+runs content unattended in cycles.
 
 ## Dev commands
 
