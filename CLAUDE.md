@@ -74,9 +74,32 @@ build-only (trial char can't reach hostiles).
   the Talk window, accumulating the *whole* conversation into one scene block,
   waking the agent only at a choice (→ `menu_select`) or scene end. Then
   `menu_select` (SelectString) + quest accept/complete (JournalAccept /
-  JournalResult). Crib **TextAdvance** for the confirm mechanism. ⚠️ Auto-advance
-  fires UI input and would hit ANY Talk box — needs a gate (engage only when the
-  agent is driving) so it never hijacks a human's own dialogue.
+  JournalResult). Scoped in detail 2026-05-24 — six sub-tasks, design settled:
+  - **The hijack gate is BUILT (the ⚠️ is resolved).** Instead of *inferring*
+    whose conversation it is (fragile clearing-rule problem), there's an explicit
+    **human-driver toggle**: `DriverHolder` ("egi"|"human"), `/egi driver
+    [human|egi]`. **Orthogonal to mode** — mode = supervision posture, driver =
+    who holds the wheel now. When driver="human" the dispatcher suspends egi's
+    *write* commands (`CommandSafety.IsWrite`), `MovementController.Cancel()`
+    halts an in-flight move, and a `driver_change` event tells the agent it's
+    benched; **perception is never gated** (egi keeps experiencing while piloted).
+    Danger reflex rewired to fire only in (solo AND egi-driver). **Code complete +
+    builds green; NOT live-verified yet** — test `/egi driver` toggling, the
+    `human_driving` ack on a suspended write, and that perception keeps flowing.
+  - **Auto-advance mechanism known (cribbed from TextAdvance/ECommons), DECIDED
+    to hand-roll on raw FCS — no ECommons dep.** Talk advance = synthetic click
+    (3 events MouseDown→MouseClick→MouseUp via `Base->ReceiveEvent`, AtkEvent id
+    132). Buttons/menus = `AtkUnitBase->FireCallback`. JournalAccept btn 44 /
+    JournalResult btn 37 via `ClickAddonButton`. ⚠️ **Do NOT copy TextAdvance's
+    click-every-frame** — it throws text away; we *capture* it. Read-then-advance
+    with a dwell: only advance once the page's text is captured + settled (stable
+    across ≥2 reads = typewriter done). Add a per-key throttle.
+  - **Flush rework:** move the *dialogue* (non-cutscene) flush from the 1.5s
+    debounce (`PerceptionPump.cs` ~`:665`) to a lifecycle edge (Talk addon
+    visible→gone / choice appears), so a slow *human* read and egi's fast
+    auto-advance chunk identically. Cutscene path already does this (`:653`).
+  - **Never auto-commit:** wake the agent on confirmations (SelectYesno etc.).
+  See tasks #1–#6 in the task list for the full breakdown.
 - **Task 13** — read the quest *offer* text + objectives (JournalAccept UI +
   QuestManager); the offer window is addon UI, currently invisible to egi.
 - **Task 11** — the runner / brain: turn `examples/agent-runner` from sketch into
@@ -86,8 +109,11 @@ build-only (trial char can't reach hostiles).
 
 Dev/test pointers: drive with `send.mjs` (`move x y z`, `interact <name>`,
 `mode coop`, `help <reason>`, `--watch`, `--listen N`); observe with
-`capture.mjs`. **After a rebuild, reload SLOW** (disable → wait for the bridge
-to drop → enable) — a quick toggle loads a cached assembly. ToS posture was
+`capture.mjs`; human-side controls are in-game chat (`/egi status`,
+`/egi driver [human|egi]`). **After a rebuild, reload SLOW** (disable → wait for
+the bridge to drop → enable) — a quick toggle loads a cached assembly.
+**`docs/live-verify.md`** is the running checklist of built-but-not-yet-confirmed
+features — batch them into a game session (Task 1's gate is waiting there now). ToS posture was
 revised this phase (see the "ToS posture" section): "no unattended cyclic
 repetition" replaced "no combat ever"; egi conducts combat via a delegated
 rotation plugin, never authors it.
