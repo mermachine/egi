@@ -3,6 +3,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
     <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Egi</AssemblyName>
@@ -58,6 +59,15 @@
     </Reference>
     <Reference Include="Lumina.Excel">
       <HintPath>$(DalamudLibPath)Lumina.Excel.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!--
+      FFXIVClientStructs ships alongside Dalamud in the dev lib path. Needed for
+      the interact trigger (TargetSystem.InteractWithObject) and, soon, the Talk/
+      Journal addon reads for quest dialogue. Requires AllowUnsafeBlocks (pointers).
+    -->
+    <Reference Include="FFXIVClientStructs">
+      <HintPath>$(DalamudLibPath)FFXIVClientStructs.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

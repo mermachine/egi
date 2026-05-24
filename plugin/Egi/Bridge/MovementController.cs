@@ -1,33 +1,41 @@
 using System;
 using System.Numerics;
 using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin.Services;
 using Newtonsoft.Json.Linq;
+using CSTargetSystem = FFXIVClientStructs.FFXIV.Client.Game.Control.TargetSystem;
+using CSGameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 
 namespace Egi.Bridge;
 
 /// <summary>
-/// Executes move_to / stop on the framework thread via vnavmesh, and owns the
-/// async ack lifecycle: a move_to is acked `accepted` when it starts, then
-/// `completed` on arrival or `failed` (with a code) if it can't path, gets
-/// stuck, is superseded, or the danger reflex takes the wheel (combat).
+/// Executes move_to / stop / interact on the framework thread via vnavmesh (and
+/// FFXIVClientStructs for the interact trigger), owning the async ack lifecycle:
+/// accepted when motion starts, then completed on arrival/interact or failed
+/// (no_path, stuck, danger, superseded, target_not_found, too_far, …).
 ///
-/// One move at a time — the body is single-inhabitant. Tick() runs every frame
-/// (driven by the dispatcher) to advance the in-flight move.
+/// interact = resolve the *nearest* entity matching {name}|{id} → navigate into
+/// range → InteractWithObject, which opens the Talk window / quest UI. The agent
+/// perceives the *result* via the dialogue/quest event stream.
 ///
-/// v1 caveats: "safe-zone only in solo" (commands.md) is approximated by
-/// refusing to start in combat + aborting if combat begins mid-move — a precise
-/// "does the path cross hostile territory" check is deferred. Cross-zone targets
-/// aren't supported (vnavmesh pathing is within the loaded zone); an
-/// out-of-zone point simply fails to path. Plugin unload does not halt an
-/// in-flight move (vnavmesh keeps walking) — fine for supervised testing.
+/// Re-resolution after navigating uses GameObjectId, NOT EntityId: event/quest
+/// NPCs nearly all share EntityId 0xE0000000, so an EntityId lookup grabs the
+/// wrong NPC (it picked a far Baderon when we'd resolved Zanthael). GameObjectId
+/// is genuinely unique per object.
+///
+/// v1 caveats: "safe-zone only" approximated by combat refusal/abort; cross-zone
+/// targets unsupported; plugin unload doesn't halt an in-flight move.
 /// </summary>
 internal sealed class MovementController
 {
-    /// <summary>Within this many units of the target counts as "arrived".</summary>
     private const float ArrivalTolerance = 3.0f;
-
-    /// <summary>If movement never visibly starts within this long, give up (no path).</summary>
+    /// <summary>How close vnavmesh is asked to get to an interact target.</summary>
+    private const float InteractRange = 2.0f;
+    /// <summary>Declare "arrived at an interact target" within this (looser than the nav range).</summary>
+    private const float InteractArriveWithin = 4.0f;
+    /// <summary>Refuse to interact past this — the game's own interact range is ~4.5y.</summary>
+    private const float InteractMaxRange = 5.5f;
     private static readonly TimeSpan StartupGrace = TimeSpan.FromSeconds(3);
 
     private readonly NavmeshIpc navmesh;
@@ -35,10 +43,13 @@ internal sealed class MovementController
     private readonly ICondition condition;
     private readonly IPluginLog log;
 
-    private sealed record InFlight(EgiSession Session, string Id, Vector3 Target)
+    private sealed record InFlight(EgiSession Session, string Id, Vector3 Target, float ArriveWithin)
     {
         public DateTime StartedAt { get; } = DateTime.UtcNow;
         public bool ObservedMoving { get; set; }
+        /// <summary>If set, interact with this (unique) game object on arrival; else a plain move.</summary>
+        public ulong? InteractGameObjectId { get; init; }
+        public string? InteractName { get; init; }
     }
 
     private InFlight? active;
@@ -53,50 +64,69 @@ internal sealed class MovementController
 
     public void BeginMoveTo(EgiSession session, string id, JObject command)
     {
-        if (!navmesh.IsReady())
-        {
-            Ack(session, id, "failed", "navmesh_unavailable",
-                "vnavmesh isn't installed/loaded, or its navmesh isn't built for this zone");
-            return;
-        }
-
-        var player = objectTable.LocalPlayer;
-        if (player == null)
-        {
-            Ack(session, id, "failed", "not_logged_in", "no character to move");
-            return;
-        }
-
-        // Don't navigate while in combat. This is the v1 stand-in for the
-        // commands.md "safe-zone only" rule in solo; combat-abort in Tick()
-        // covers a fight that starts mid-move. A runtime safety denial, so
-        // blocked_by_safety (per CommandSafety's note that some denials are
-        // decided deeper in).
-        if (condition[ConditionFlag.InCombat])
-        {
-            Ack(session, id, "rejected", "blocked_by_safety", "cannot navigate while in combat");
-            return;
-        }
+        var player = PreflightOrAck(session, id);
+        if (player == null) return;
 
         var target = new Vector3(
             (float?)command["x"] ?? 0f,
             (float?)command["y"] ?? 0f,
             (float?)command["z"] ?? 0f);
 
-        // Supersede any move already in flight — the agent changed its mind.
-        if (active != null)
-            Ack(active.Session, active.Id, "failed", "superseded", "replaced by a new move_to");
-        active = null;
+        if (Vector3.Distance(player.Position, target) <= ArrivalTolerance)
+        {
+            Ack(session, id, "completed", null, "already there");
+            return;
+        }
 
+        Supersede();
         if (!navmesh.PathfindAndMoveTo(target, fly: false))
         {
             Ack(session, id, "failed", "no_path", "could not find a path to the destination");
             return;
         }
 
-        active = new InFlight(session, id, target);
+        active = new InFlight(session, id, target, ArrivalTolerance);
         Ack(session, id, "accepted", null, "moving");
         log.Information("egi: move_to ({X:F1}, {Y:F1}, {Z:F1}) started", target.X, target.Y, target.Z);
+    }
+
+    public void BeginInteract(EgiSession session, string id, JObject command)
+    {
+        var player = PreflightOrAck(session, id);
+        if (player == null) return;
+
+        var target = ResolveTarget(command["target"], player.Position);
+        if (target == null)
+        {
+            Ack(session, id, "failed", "target_not_found", "no nearby entity matched the target");
+            return;
+        }
+
+        var name = target.Name.TextValue;
+        var pos = target.Position;
+
+        // Already in range? Interact immediately — no navigation, single ack.
+        if (Vector3.Distance(player.Position, pos) <= InteractArriveWithin)
+        {
+            var (status, code, detail) = DoInteract(target, player.Position);
+            Ack(session, id, status, code, detail);
+            return;
+        }
+
+        Supersede();
+        if (!navmesh.PathfindAndMoveCloseTo(pos, false, InteractRange))
+        {
+            Ack(session, id, "failed", "no_path", $"could not find a path to {name}");
+            return;
+        }
+
+        active = new InFlight(session, id, pos, InteractArriveWithin)
+        {
+            InteractGameObjectId = target.GameObjectId,
+            InteractName = name,
+        };
+        Ack(session, id, "accepted", null, $"approaching {name}");
+        log.Information("egi: interact with {Name} — approaching", name);
     }
 
     public void Stop(EgiSession session, string id)
@@ -104,13 +134,13 @@ internal sealed class MovementController
         navmesh.Stop();
         if (active != null)
         {
-            Ack(active.Session, active.Id, "failed", "stopped", "movement stopped by command");
+            Ack(active.Session, active.Id, "failed", "stopped", "stopped by command");
             active = null;
         }
         Ack(session, id, "completed", null, "stopped");
     }
 
-    /// <summary>Advance the in-flight move. Framework thread only.</summary>
+    /// <summary>Advance the in-flight action. Framework thread only.</summary>
     public void Tick()
     {
         if (active == null) return;
@@ -118,15 +148,13 @@ internal sealed class MovementController
         var player = objectTable.LocalPlayer;
         if (player == null) { Finish("failed", "player_gone", "the character is no longer present"); return; }
 
-        var dist = Vector3.Distance(player.Position, active.Target);
-        if (dist <= ArrivalTolerance)
+        if (Vector3.Distance(player.Position, active.Target) <= active.ArriveWithin)
         {
             navmesh.Stop();
-            Finish("completed", null, "arrived");
+            OnArrived();
             return;
         }
 
-        // Combat began mid-move: the danger reflex takes the wheel.
         if (condition[ConditionFlag.InCombat])
         {
             navmesh.Stop();
@@ -140,19 +168,146 @@ internal sealed class MovementController
             return;
         }
 
-        // Not moving any more.
         if (active.ObservedMoving)
             Finish("failed", "stuck", "stopped before reaching the destination");
         else if (DateTime.UtcNow - active.StartedAt > StartupGrace)
-            Finish("failed", "no_path", "could not start moving toward the destination");
-        // else: still within the startup grace — vnavmesh may still be computing the path.
+            Finish("failed", "no_path", "could not start moving");
+        // else: still within startup grace — vnavmesh may be computing the path.
+    }
+
+    private void OnArrived()
+    {
+        if (active == null) return;
+
+        if (active.InteractGameObjectId is { } goid)
+        {
+            var player = objectTable.LocalPlayer;
+            var obj = FindByGameObjectId(goid);
+            if (player == null || obj == null)
+            {
+                Finish("failed", "target_gone", $"{active.InteractName} is no longer here");
+                return;
+            }
+            var (status, code, detail) = DoInteract(obj, player.Position);
+            Finish(status, code, detail);
+        }
+        else
+        {
+            Finish("completed", null, "arrived");
+        }
+    }
+
+    /// <summary>Range-check, then fire the interaction. Shared by the immediate + on-arrival paths.</summary>
+    private (string status, string? code, string detail) DoInteract(IGameObject obj, Vector3 playerPos)
+    {
+        var name = obj.Name.TextValue;
+        var dist = Vector3.Distance(playerPos, obj.Position);
+        if (dist > InteractMaxRange)
+            return ("failed", "too_far", $"{name} is {dist:F1}m away — too far to interact");
+
+        var (ok, result) = TryInteract(obj);
+        return ok
+            ? ("completed", null, $"interacted with {name} at {dist:F1}m (result={result})")
+            : ("failed", "interact_failed", $"interaction with {name} threw");
+    }
+
+    /// <summary>Common preflight: navmesh ready, logged in, not in combat. Acks + returns null on failure.</summary>
+    private IGameObject? PreflightOrAck(EgiSession session, string id)
+    {
+        if (!navmesh.IsReady())
+        {
+            Ack(session, id, "failed", "navmesh_unavailable",
+                "vnavmesh isn't installed/loaded, or its navmesh isn't built for this zone");
+            return null;
+        }
+
+        IGameObject? player = objectTable.LocalPlayer;
+        if (player == null)
+        {
+            Ack(session, id, "failed", "not_logged_in", "no character");
+            return null;
+        }
+
+        if (condition[ConditionFlag.InCombat])
+        {
+            Ack(session, id, "rejected", "blocked_by_safety", "cannot navigate/interact while in combat");
+            return null;
+        }
+
+        return player;
+    }
+
+    private void Supersede()
+    {
+        if (active != null)
+            Ack(active.Session, active.Id, "failed", "superseded", "replaced by a new command");
+        active = null;
+    }
+
+    /// <summary>Resolve {name} | {id} against the object table, picking the NEAREST match.</summary>
+    private IGameObject? ResolveTarget(JToken? target, Vector3 fromPos)
+    {
+        if (target == null) return null;
+        var name = (string?)target["name"];
+        var idStr = (string?)target["id"];
+        var wantId = uint.TryParse(idStr, out var parsed) ? parsed : (uint?)null;
+
+        IGameObject? best = null;
+        var bestDist = float.MaxValue;
+        for (var i = 0; i < objectTable.Length; i++)
+        {
+            var obj = objectTable[i];
+            if (obj == null) continue;
+            var match = (wantId is { } w && obj.EntityId == w)
+                || (name != null && string.Equals(obj.Name.TextValue, name, StringComparison.OrdinalIgnoreCase));
+            if (!match) continue;
+
+            var d = Vector3.Distance(fromPos, obj.Position);
+            if (d < bestDist) { bestDist = d; best = obj; }
+        }
+        return best;
+    }
+
+    private IGameObject? FindByGameObjectId(ulong gameObjectId)
+    {
+        for (var i = 0; i < objectTable.Length; i++)
+        {
+            var obj = objectTable[i];
+            if (obj != null && obj.GameObjectId == gameObjectId) return obj;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Hard-target the object and fire the interaction. Returns (ok = no
+    /// exception, result = InteractWithObject's raw return, surfaced in the ack
+    /// so we can read what a working vs no-op interact reports). LoS off — we
+    /// navigate into clear range first.
+    /// </summary>
+    private unsafe (bool ok, ulong result) TryInteract(IGameObject obj)
+    {
+        try
+        {
+            var native = (CSGameObject*)obj.Address;
+            if (native == null) return (false, 0);
+            var ts = CSTargetSystem.Instance();
+            ts->SetHardTarget(native);
+            var result = ts->InteractWithObject(native, false);
+            log.Information("egi: interact issued with {Name} (result={Result})", obj.Name.TextValue, result);
+            return (true, result);
+        }
+        catch (Exception ex)
+        {
+            log.Error(ex, "egi: interact threw");
+            return (false, 0);
+        }
     }
 
     private void Finish(string status, string? code, string detail)
     {
         if (active == null) return;
         Ack(active.Session, active.Id, status, code, detail);
-        log.Information("egi: move_to {Status} ({Code})", status, code ?? "-");
+        log.Information("egi: action {Status} ({Code})", status, code ?? "-");
         active = null;
     }
 

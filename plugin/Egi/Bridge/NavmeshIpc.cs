@@ -23,6 +23,7 @@ internal sealed class NavmeshIpc
     private readonly IPluginLog log;
     private readonly ICallGateSubscriber<bool> navIsReady;
     private readonly ICallGateSubscriber<Vector3, bool, bool> simpleMoveTo;
+    private readonly ICallGateSubscriber<Vector3, bool, float, bool> simpleMoveCloseTo;
     private readonly ICallGateSubscriber<bool> simpleMoveInProgress;
     private readonly ICallGateSubscriber<bool> pathIsRunning;
     private readonly ICallGateSubscriber<object> pathStop;
@@ -33,6 +34,7 @@ internal sealed class NavmeshIpc
         this.log = log;
         navIsReady = pi.GetIpcSubscriber<bool>("vnavmesh.Nav.IsReady");
         simpleMoveTo = pi.GetIpcSubscriber<Vector3, bool, bool>("vnavmesh.SimpleMove.PathfindAndMoveTo");
+        simpleMoveCloseTo = pi.GetIpcSubscriber<Vector3, bool, float, bool>("vnavmesh.SimpleMove.PathfindAndMoveCloseTo");
         simpleMoveInProgress = pi.GetIpcSubscriber<bool>("vnavmesh.SimpleMove.PathfindInProgress");
         pathIsRunning = pi.GetIpcSubscriber<bool>("vnavmesh.Path.IsRunning");
         pathStop = pi.GetIpcSubscriber<object>("vnavmesh.Path.Stop");
@@ -44,6 +46,10 @@ internal sealed class NavmeshIpc
     /// <summary>Pathfind to dest and start walking. Returns whether movement started.</summary>
     public bool PathfindAndMoveTo(Vector3 dest, bool fly) =>
         Try(() => simpleMoveTo.InvokeFunc(dest, fly), false);
+
+    /// <summary>Pathfind to within <paramref name="range"/> of dest and start walking.</summary>
+    public bool PathfindAndMoveCloseTo(Vector3 dest, bool fly, float range) =>
+        Try(() => simpleMoveCloseTo.InvokeFunc(dest, fly, range), false);
 
     /// <summary>True while vnavmesh is actively pathfinding or following a path.</summary>
     public bool Busy() =>

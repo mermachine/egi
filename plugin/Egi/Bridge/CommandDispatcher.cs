@@ -88,6 +88,10 @@ internal sealed class CommandDispatcher
                 movement.Stop(session, id);
                 break;
 
+            case "interact":
+                movement.BeginInteract(session, id, command);
+                break;
+
             case "request_mode":
                 ExecuteRequestMode(session, id, command);
                 break;
@@ -96,9 +100,9 @@ internal sealed class CommandDispatcher
                 ExecuteCallHuman(session, id, command);
                 break;
 
-            // Recognized and allowed, but no executor yet (follow, interact,
-            // menu_select, dismiss_dialog, emote, posture, query). Honest
-            // not_implemented rather than silent acceptance.
+            // Recognized and allowed, but no executor yet (follow, menu_select,
+            // dismiss_dialog, emote, posture, query). Honest not_implemented
+            // rather than silent acceptance.
             default:
                 Ack(session, id, "rejected", code: "not_implemented",
                     detail: $"command \"{type}\" is recognized but not yet handled by this build");
