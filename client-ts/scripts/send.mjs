@@ -32,6 +32,9 @@ const cmdStr = a2 && !a2.startsWith("--") ? a2 : null;
 const url = flag("--url", process.env.EGI_URL ?? "ws://127.0.0.1:7654");
 const secret = flag("--secret", process.env.EGI_SECRET ?? "");
 const listenMs = Number(flag("--listen", "15")) * 1000;
+// --watch keeps streaming after the command's terminal ack (to catch follow-on
+// events like the dialogue an interact opens), instead of exiting on it.
+const watch = process.argv.includes("--watch");
 
 const t = () => new Date().toISOString().slice(11, 23);
 const dim = (s) => `\x1b[2m${s}\x1b[0m`;
@@ -49,6 +52,8 @@ function buildCommand(line) {
     case "move": // move x y z [zone]
       return { type: "move_to", x: Number(rest[0] ?? 0), y: Number(rest[1] ?? 0), z: Number(rest[2] ?? 0), zone: rest[3] ?? "" };
     case "stop": return { type: "stop" };
+    case "interact":
+    case "npc": return { type: "interact", target: { name: rest.join(" ") } };
     case "mode": return { type: "request_mode", mode: rest[0] ?? "solo" };
     case "help":
     case "call": return { type: "call_human", reason: rest[0] ?? "lonely", message: rest.slice(1).join(" ") || undefined };
@@ -69,7 +74,11 @@ function render(ev) {
     case "mode_change": return `${bold("mode_change")} → ${yellow(ev.mode)}`;
     case "zone_change": return `${bold("zone_change")} → ${cyan(ev.to)}`;
     case "location": return dim(`location (${ev.x?.toFixed(1)}, ${ev.y?.toFixed(1)}, ${ev.z?.toFixed(1)}) ${ev.zone}`);
-    case "entity_nearby": return dim(`entity_nearby — ${ev.entities?.length ?? 0} (${(ev.entities || []).filter((e) => e.hostile).length} hostile)`);
+    case "entity_nearby": {
+      const es = ev.entities || [];
+      const named = es.slice(0, 6).map((e) => `${e.name}${e.hostile ? "!" : ""}[${e.kind}]${e.distance != null ? " " + e.distance.toFixed(0) + "m" : ""}`).join(", ");
+      return dim(`entity_nearby — ${es.length}: ${named}`);
+    }
     case "danger": return red(bold(`⚠ danger`)) + ` reason=${ev.reason} response=${ev.response}`;
     case "combat_state": return `${bold("combat_state")} inCombat=${ev.inCombat}`;
     case "help_requested": return `${bold(red("help_requested"))} reason=${yellow(ev.reason)}${ev.message ? ` — "${ev.message}"` : ""}`;
@@ -118,7 +127,7 @@ ws.on("message", (data) => {
 
   // Exit when OUR command reaches a terminal state (accepted is not terminal —
   // the move is still underway, keep watching for completed/failed).
-  if (ev.type === "command_ack" && command && ev.commandId === command.id) {
+  if (ev.type === "command_ack" && command && ev.commandId === command.id && !watch) {
     if (ev.status === "completed" || ev.status === "rejected" || ev.status === "failed") {
       finish(ev.status === "completed" ? 0 : 2);
     }
