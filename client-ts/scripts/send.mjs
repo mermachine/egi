@@ -79,6 +79,16 @@ function render(ev) {
       const named = es.slice(0, 6).map((e) => `${e.name}${e.hostile ? "!" : ""}[${e.kind}]${e.distance != null ? " " + e.distance.toFixed(0) + "m" : ""}`).join(", ");
       return dim(`entity_nearby — ${es.length}: ${named}`);
     }
+    case "dialogue": {
+      const head = ev.scene ? `dialogue · ${ev.scene}` : "dialogue";
+      const lines = (ev.lines || []).map((l) => `      ${l.speaker ? cyan(l.speaker) + ": " : ""}${JSON.stringify(l.text)}`).join("\n");
+      const opts = ev.options ? "\n   options: " + ev.options.map((o) => `${o.index}:${o.text}`).join(", ") : "";
+      return `${bold(head)} (${(ev.lines || []).length} line(s)${ev.options ? ", CHOICE" : ""})\n${lines}${opts}`;
+    }
+    case "cutscene": {
+      const lines = (ev.lines || []).map((l) => `      ${l.speaker ? cyan(l.speaker) + ": " : ""}${JSON.stringify(l.text)}`).join("\n");
+      return `${bold("cutscene chunk " + ev.chunk)}${ev.more ? " (more…)" : ""}\n${lines}`;
+    }
     case "danger": return red(bold(`⚠ danger`)) + ` reason=${ev.reason} response=${ev.response}`;
     case "combat_state": return `${bold("combat_state")} inCombat=${ev.inCombat}`;
     case "help_requested": return `${bold(red("help_requested"))} reason=${yellow(ev.reason)}${ev.message ? ` — "${ev.message}"` : ""}`;
