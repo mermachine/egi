@@ -1,0 +1,5 @@
+node_modules/
+dist/
+egi-journal/
+*.log
+.env

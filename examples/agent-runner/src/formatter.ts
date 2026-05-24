@@ -40,8 +40,9 @@ export function formatEvent(event: EgiEvent): FormattedTurn | null {
   switch (event.type) {
     case "welcome": {
       const c = event.character;
+      const drv = event.driver === "human" ? " A human currently holds the wheel — you're riding along." : "";
       return {
-        text: `[bridge] You are ${c.name} — ${c.job} lv${c.level}, ${c.world} on ${c.dataCenter}. Mode: ${event.mode}.`,
+        text: `[bridge] You are ${c.name} — ${c.job} lv${c.level}, ${c.world} on ${c.dataCenter}. Mode: ${event.mode}.${drv}`,
         shouldWake: true,
       };
     }
@@ -50,6 +51,23 @@ export function formatEvent(event: EgiEvent): FormattedTurn | null {
       return {
         text: `[bridge] Mode changed to ${event.mode}.`,
         shouldWake: true,
+      };
+
+    case "driver_change":
+      return {
+        text:
+          event.driver === "human"
+            ? `[driver] A human has taken the wheel. Your actions are suspended — but you still perceive everything. Ride along; watch; feel it.`
+            : `[driver] You have the wheel again. You can act.`,
+        shouldWake: true,
+      };
+
+    case "help_requested":
+      // Usually the echo of your own call_human (or the plugin escalating for
+      // you). Not a turn — just a quiet note that the cry went out.
+      return {
+        text: `[help] A call for a human went out${event.reason ? ` (${event.reason})` : ""}${event.message ? `: "${event.message}"` : ""}.`,
+        shouldWake: false,
       };
 
     case "zone_change":
