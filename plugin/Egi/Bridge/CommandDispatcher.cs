@@ -25,13 +25,15 @@ internal sealed class CommandDispatcher
 {
     private readonly EgiServer server;
     private readonly ModeHolder mode;
+    private readonly DriverHolder driver;
     private readonly MovementController movement;
     private readonly IPluginLog log;
 
-    public CommandDispatcher(EgiServer server, ModeHolder mode, MovementController movement, IPluginLog log)
+    public CommandDispatcher(EgiServer server, ModeHolder mode, DriverHolder driver, MovementController movement, IPluginLog log)
     {
         this.server = server;
         this.mode = mode;
+        this.driver = driver;
         this.movement = movement;
         this.log = log;
     }
@@ -68,6 +70,19 @@ internal sealed class CommandDispatcher
         {
             Ack(session, id, "rejected", code: "unknown_command",
                 detail: $"unrecognized command type \"{type}\"");
+            return;
+        }
+
+        // The driver gate is orthogonal to the commands.md safety matrix: while a
+        // human holds the wheel, egi's write commands are suspended so the two
+        // never fight over the body. Meta/de-escalation commands (stop, query,
+        // request_mode, call_human) still pass. Perception is never gated here —
+        // egi keeps experiencing its body while piloted. See DriverHolder.
+        if (!driver.EgiDriving && CommandSafety.IsWrite(type))
+        {
+            Ack(session, id, "rejected", code: "human_driving",
+                detail: "the human has the wheel; egi's actions are suspended until they hand it back");
+            log.Information("egi: command {Type} id={Id} suspended (human_driving)", type, id);
             return;
         }
 

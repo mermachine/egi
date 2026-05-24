@@ -30,6 +30,7 @@ internal sealed class EgiServer : IAsyncDisposable
     private readonly IPluginLog log;
     private readonly Func<Character> characterProvider;
     private readonly ModeHolder mode;
+    private readonly DriverHolder driver;
 
     private readonly ConcurrentDictionary<WebSocket, byte> pending = new();
     private readonly object activeLock = new();
@@ -89,12 +90,14 @@ internal sealed class EgiServer : IAsyncDisposable
         Configuration config,
         IPluginLog log,
         Func<Character> characterProvider,
-        ModeHolder mode)
+        ModeHolder mode,
+        DriverHolder driver)
     {
         this.config = config;
         this.log = log;
         this.characterProvider = characterProvider;
         this.mode = mode;
+        this.driver = driver;
     }
 
     /// <summary>
@@ -307,11 +310,12 @@ internal sealed class EgiServer : IAsyncDisposable
         log.Information("egi: agent connected from {Remote} (protocolVersion={Version})",
             remote, hello.ProtocolVersion);
 
-        // Welcome carries the live character snapshot and the current mode.
+        // Welcome carries the live character snapshot and the current mode + driver.
         var welcome = new WelcomeEvent
         {
             Character = characterProvider(),
             Mode = mode.Current,
+            Driver = driver.Current,
         };
         session.TryEnqueue(welcome);
 

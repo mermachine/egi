@@ -46,6 +46,7 @@ internal sealed class PerceptionPump : IDisposable
     private readonly IPluginLog log;
     private readonly EgiServer server;
     private readonly ModeHolder mode;
+    private readonly DriverHolder driver;
     private readonly CommandDispatcher dispatcher;
 
     private Character snapshot = PlaceholderCharacter;
@@ -125,6 +126,7 @@ internal sealed class PerceptionPump : IDisposable
         IPluginLog log,
         EgiServer server,
         ModeHolder mode,
+        DriverHolder driver,
         CommandDispatcher dispatcher)
     {
         this.clientState = clientState;
@@ -137,6 +139,7 @@ internal sealed class PerceptionPump : IDisposable
         this.log = log;
         this.server = server;
         this.mode = mode;
+        this.driver = driver;
         this.dispatcher = dispatcher;
 
         // The initial snapshot / zone / combat reads touch game state
@@ -759,14 +762,17 @@ internal sealed class PerceptionPump : IDisposable
     // --- danger reflex ---
 
     /// <summary>
-    /// Emit a <c>danger</c> event, gated on solo_mode and a cooldown. Coop is a
-    /// no-op (the human is driving any combat intentionally). Response is always
-    /// "alert" today — there's no movement layer yet, so the plugin can only
-    /// warn; it becomes "fleeing" once vnavmesh lets it auto-retreat the body.
+    /// Emit a <c>danger</c> event, gated on a cooldown and on egi being both
+    /// alone AND actually driving (solo mode + egi driver). Coop is a no-op (the
+    /// human is driving any combat intentionally); a human at the wheel
+    /// (driver = "human", even within a solo session) is likewise a no-op, since
+    /// the "stuck and alone" assumption the reflex exists for is false. Response
+    /// is always "alert" today — there's no auto-retreat yet, so the plugin can
+    /// only warn; it becomes "fleeing" once vnavmesh lets it flee the body.
     /// </summary>
     private void EmitDanger(string reason, Threat? threat)
     {
-        if (mode.Current != "solo") return;
+        if (mode.Current != "solo" || !driver.EgiDriving) return;
 
         var now = DateTime.UtcNow;
         if ((now - lastDangerEmit) < DangerCooldown) return;

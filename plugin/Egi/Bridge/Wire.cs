@@ -84,13 +84,15 @@ internal sealed record WelcomeEvent
     public int ProtocolVersion { get; init; } = Wire.ProtocolVersion;
     public Character Character { get; init; } = new();
     public string Mode { get; init; } = "solo";
+    /// <summary>"egi" | "human" — who holds the wheel at connect time.</summary>
+    public string Driver { get; init; } = "egi";
 }
 
 /// <summary>
-/// The bridge's mode changed. Emitted when the mode actually transitions —
-/// today only via a `request_mode` the plugin honored (coop → solo); later also
-/// on a human-side toggle. Lets the agent (and the consumer HUD) track its
-/// current leash without re-querying.
+/// The bridge's mode (supervision posture) changed. Emitted when the mode
+/// actually transitions — today only via a `request_mode` the plugin honored
+/// (coop → solo); later also on a human-side toggle. Lets the agent (and the
+/// consumer HUD) track its current leash without re-querying.
 /// </summary>
 internal sealed record ModeChangeEvent
 {
@@ -98,6 +100,22 @@ internal sealed record ModeChangeEvent
     public string Timestamp { get; init; } = Wire.Now();
     /// <summary>"solo" | "coop".</summary>
     public string Mode { get; init; } = "solo";
+}
+
+/// <summary>
+/// Who holds the wheel changed (see <see cref="DriverHolder"/>). Orthogonal to
+/// <see cref="ModeChangeEvent"/>: mode is the standing supervision posture,
+/// driver is who acts right now. When driver flips to "human", egi's write
+/// commands are suspended and in-flight movement is cancelled; perception keeps
+/// flowing. The agent should treat "human" as "wait — I've been benched; ride
+/// along and keep perceiving". See protocol/events.md "driver_change".
+/// </summary>
+internal sealed record DriverChangeEvent
+{
+    public string Type => "driver_change";
+    public string Timestamp { get; init; } = Wire.Now();
+    /// <summary>"egi" | "human".</summary>
+    public string Driver { get; init; } = "egi";
 }
 
 /// <summary>Acknowledgement for a command from the agent. Carries the command's id.</summary>
@@ -112,7 +130,7 @@ internal sealed record CommandAckEvent
     public string? Detail { get; init; }
     /// <summary>
     /// Machine-readable reason, on rejected/failed (allowed elsewhere):
-    /// "blocked_by_safety" | "unknown_command" | "needs_human" | …
+    /// "blocked_by_safety" | "unknown_command" | "needs_human" | "human_driving" | …
     /// </summary>
     public string? Code { get; init; }
     /// <summary>Structured result payload (e.g. a query answer); null when nothing to return.</summary>
@@ -345,9 +363,11 @@ internal sealed record Threat
 /// High-priority safety signal — a threat to the body the agent is too slow
 /// to react to itself (the "RUN AWAY" event). See protocol/events.md "danger".
 ///
-/// Solo-mode only: in coop the human is driving any combat intentionally, so
-/// combat_state + hp_changed already inform the agent and a danger alert
-/// would be noise. <see cref="Response"/> is "alert" today — there's no
+/// Fires only when egi is both alone AND actually driving (solo mode + egi
+/// driver). In coop the human is driving any combat intentionally, and when the
+/// human holds the wheel (driver = "human") the "stuck and alone" assumption is
+/// false — either way combat_state + hp_changed already inform the agent and a
+/// danger alert would be noise. <see cref="Response"/> is "alert" today — there's no
 /// movement layer yet, so the plugin can only warn — and becomes "fleeing"
 /// once vnavmesh lets it auto-retreat the body, without the wire shape
 /// changing.

@@ -140,6 +140,23 @@ internal sealed class MovementController
         Ack(session, id, "completed", null, "stopped");
     }
 
+    /// <summary>
+    /// Halt any in-flight movement because the human took the wheel (no agent
+    /// command behind it). Stops vnavmesh and fails the active action with
+    /// "human_driving" so the agent learns its move was pre-empted, not that it
+    /// failed on its own. A no-op when nothing is in flight. Framework thread only.
+    /// </summary>
+    public void Cancel()
+    {
+        navmesh.Stop();
+        if (active != null)
+        {
+            Ack(active.Session, active.Id, "failed", "human_driving",
+                "the human took the wheel; movement was cancelled");
+            active = null;
+        }
+    }
+
     /// <summary>Advance the in-flight action. Framework thread only.</summary>
     public void Tick()
     {

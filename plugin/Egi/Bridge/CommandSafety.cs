@@ -31,6 +31,24 @@ internal static class CommandSafety
     public static bool IsKnown(string type) => Known.Contains(type);
 
     /// <summary>
+    /// The <em>write</em> subset: commands that act on the world/body and would
+    /// fight a human at the controls. These are suspended while the driver is
+    /// "human" (see <see cref="DriverHolder"/>). Everything else — stop, query,
+    /// request_mode, call_human — is a de-escalation or pure meta and stays
+    /// honored even when the human holds the wheel. This is a static
+    /// classification of the vocabulary; the runtime "is egi driving?" decision
+    /// lives in the dispatcher, keeping it orthogonal to the commands.md matrix.
+    /// </summary>
+    private static readonly HashSet<string> Writes = new(StringComparer.Ordinal)
+    {
+        "move_to", "follow", "interact",
+        "menu_select", "dismiss_dialog",
+        "emote", "chat", "posture",
+    };
+
+    public static bool IsWrite(string type) => Writes.Contains(type);
+
+    /// <summary>
     /// Is <paramref name="type"/> allowed in <paramref name="mode"/>? Encodes the
     /// commands.md matrix. <paramref name="command"/> is available for
     /// per-argument gates (e.g. a chat channel) as executors grow. On denial,
