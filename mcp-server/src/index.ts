@@ -5,6 +5,9 @@
 export { createEgiMcpServer } from "./server.js";
 export type { EgiMcpServerOptions, EgiMcpServerHandle } from "./server.js";
 
+export { startHttpMcpServer } from "./http.js";
+export type { HttpMcpOptions, HttpMcpHandle } from "./http.js";
+
 export {
   CommandDispatcher,
   EGI_TOOLS,
