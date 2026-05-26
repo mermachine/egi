@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "start": "node dist/main.js",
+    "start": "node --env-file-if-exists=.env dist/main.js",
     "demo": "node dist/main.js --demo"
   },
   "keywords": ["ffxiv", "egi", "agent", "anthropic", "claude"],
