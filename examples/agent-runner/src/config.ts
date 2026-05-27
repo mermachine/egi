@@ -45,7 +45,7 @@ export function configFromEnv(argv: string[] = process.argv.slice(2)): RunnerCon
     effort: normEffort(opt("--effort") ?? env.EGI_EFFORT ?? "medium"),
     thinking: (opt("--thinking") ?? env.EGI_THINKING ?? "adaptive") === "off" ? "off" : "adaptive",
     maxTokens: int(opt("--max-tokens") ?? env.EGI_MAX_TOKENS, 2048),
-    idleMs: has("--no-idle") ? 0 : int(opt("--idle-ms") ?? env.EGI_IDLE_MS, 45_000),
+    idleMs: has("--no-idle") ? 0 : int(opt("--idle-ms") ?? env.EGI_IDLE_MS, 300_000),
     goal: opt("--goal") ?? env.EGI_GOAL ?? DEFAULT_GOAL,
     journalDir: opt("--journal-dir") ?? env.EGI_JOURNAL_DIR ?? "./egi-journal",
     maxTurns: int(opt("--max-turns") ?? env.EGI_MAX_TURNS, 40),

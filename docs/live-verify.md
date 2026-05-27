@@ -105,6 +105,24 @@ real body over the bridge has never run. This is the headline morning test.
 
 ---
 
+## Task 8 — busy/activity signal (idle gating)  *(built green; cutscene hard to summon on purpose)*
+
+The plugin derives a `busy` state from FFXIV `Condition` flags and emits an
+`activity` event {busy, kind} on the edge; consumers gate idle-initiative on it
+so egi isn't re-prompted while occupied. Cutscenes are rare/unpredictable, so
+verify opportunistically (watch `capture.mjs`):
+
+- [ ] **Cutscene → busy.** During any cutscene, `capture.mjs` shows
+      `activity → busy (cutscene)`, and `activity → free` when it ends — *especially*
+      across a long silent/video stretch with no dialogue.
+- [ ] **Idle paused while busy.** With the agent-runner (or nightjar) running, egi is
+      NOT offered initiative during a cutscene / while gathering.
+- [ ] **Gathering / zoning.** `activity` fires `busy (gathering)` / `busy (zoning)` and
+      clears on completion. (Gathering needs the account/feature.)
+- [ ] **HUD / `egi_look_around`** show the busy state while occupied.
+
+---
+
 ## Future tasks (append as built)
 
 Tasks #2–#6 (auto-advance, dialogue flush rework, decision-point handoff,

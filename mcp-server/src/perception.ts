@@ -29,6 +29,8 @@ export class PerceptionCache {
   private position: { x: number; y: number; z: number } | null = null;
   private nearby: Entity[] = [];
   private recentDialogue: DialogueEvent[] = [];
+  private busy = false;
+  private activityKind: string | null = null;
 
   constructor(client: EgiClient) {
     client.on("connected", (w) => {
@@ -42,6 +44,8 @@ export class PerceptionCache {
     client.on("disconnected", () => {
       this.position = null;
       this.nearby = [];
+      this.busy = false;
+      this.activityKind = null;
     });
     client.on("mode_change", (e) => (this.mode = e.mode));
     client.on("driver_change", (e) => (this.driver = e.driver));
@@ -59,6 +63,10 @@ export class PerceptionCache {
       this.recentDialogue.push(e);
       if (this.recentDialogue.length > 10) this.recentDialogue.shift();
     });
+    client.on("activity", (e) => {
+      this.busy = e.busy;
+      this.activityKind = e.kind;
+    });
 
     // Defensive: if we were attached after the socket was already connected,
     // seed what the client still knows (character) so look_around isn't blank.
@@ -75,6 +83,9 @@ export class PerceptionCache {
       : (this.zone ?? "an unknown place");
     lines.push(`You are ${c.name} — ${c.job} lv${c.level}, ${c.world}/${c.dataCenter}.`);
     lines.push(`Where: ${where}. Mode: ${this.mode ?? "?"}. Driver: ${this.driver ?? "?"}.`);
+    if (this.busy) {
+      lines.push(`Busy: ${this.activityKind ?? "occupied"} — your hands are full; wait for it to finish before acting.`);
+    }
 
     if (this.nearby.length === 0) {
       lines.push("Nearby: no one in range (or nothing has come into view yet — move a little to refresh).");

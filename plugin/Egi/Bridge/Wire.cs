@@ -331,6 +331,25 @@ internal sealed record QuestUpdateEvent
 }
 
 /// <summary>
+/// The body's "busy" state changed — whether it is occupied in something the
+/// agent should NOT be re-prompted to act through: a cutscene (including silent
+/// video stretches with no text), gathering, crafting, an NPC event, or zoning.
+/// Edge-triggered (emitted only when busy flips). Consumers gate idle-initiative
+/// on this — re-prompt the agent only when the body is free. "No events" is not
+/// the same as "idle"; this is how a quiet-but-busy body is distinguished from a
+/// genuinely idle one. See protocol/events.md "activity".
+/// </summary>
+internal sealed record ActivityEvent
+{
+    public string Type => "activity";
+    public string Timestamp { get; init; } = Wire.Now();
+    /// <summary>True when occupied and not free to act.</summary>
+    public bool Busy { get; init; }
+    /// <summary>"cutscene" | "zoning" | "gathering" | "crafting" | "occupied", or null when free.</summary>
+    public string? Kind { get; init; }
+}
+
+/// <summary>
 /// Someone emoted at or near the character.
 /// <para>
 /// NOTE: no producer yet. Reliable actor + emote-name + targeted extraction

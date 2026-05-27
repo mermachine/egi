@@ -62,6 +62,10 @@ export interface Status {
   /** Last HP percent seen; meaningful mostly in combat, cleared when safe. */
   hpPercent: number | null;
   inCombat: boolean;
+  /** True when the body is occupied (cutscene/gather/craft/zoning) — not free to act. */
+  busy: boolean;
+  /** What it's busy with, or null when free. */
+  activity: string | null;
 }
 
 export interface RenderHudOptions {
@@ -100,6 +104,8 @@ function freshStatus(): Status {
     nearby: null,
     hpPercent: null,
     inCombat: false,
+    busy: false,
+    activity: null,
   };
 }
 
@@ -133,6 +139,11 @@ export class StatusModel {
 
       case "driver_change":
         this._status.driver = event.driver;
+        break;
+
+      case "activity":
+        this._status.busy = event.busy;
+        this._status.activity = event.kind;
         break;
 
       case "zone_change":
@@ -238,6 +249,11 @@ export function renderHud(status: Readonly<Status>, opts: RenderHudOptions = {})
   if (status.inCombat) {
     const hp = status.hpPercent !== null ? ` · ${status.hpPercent}% hp` : "";
     lines.push(row("[combat]", `in combat${hp} — you cannot fight`));
+  }
+
+  // Busy is only worth a line while occupied (cutscene / gather / craft / zoning).
+  if (status.busy) {
+    lines.push(row("[busy]", `${status.activity ?? "occupied"} — your hands are full`));
   }
 
   return lines.join("\n");

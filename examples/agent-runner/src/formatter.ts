@@ -70,6 +70,18 @@ export function formatEvent(event: EgiEvent): FormattedTurn | null {
         shouldWake: false,
       };
 
+    case "activity":
+      // The body's busy-state edge. Not a turn — it's ambient — but it folds
+      // into the next turn's context and (crucially) gates idle-initiative: a
+      // silent cutscene is busy, not idle, so the agent isn't re-prompted mid-
+      // scene. See runner.resetIdle.
+      return {
+        text: event.busy
+          ? `[busy] ${event.kind ?? "occupied"} — your hands are full; you'll be free when it's done.`
+          : `[free] your hands are free again.`,
+        shouldWake: false,
+      };
+
     case "zone_change":
       return {
         text: event.from

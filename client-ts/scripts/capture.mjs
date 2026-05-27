@@ -108,6 +108,9 @@ function render(ev) {
     case "driver_change":
       return `${bold("driver_change")} → ${ev.driver === "human" ? red(bold(ev.driver)) + " (egi benched, still perceiving)" : yellow(ev.driver) + " (egi has the wheel)"}`;
 
+    case "activity":
+      return `${bold("activity")} → ${ev.busy ? yellow("busy") + (ev.kind ? ` (${ev.kind})` : "") : dim("free")}`;
+
     case "help_requested":
       return `${bold(red("help_requested"))} reason=${yellow(ev.reason)}${ev.message ? ` — "${ev.message}"` : ""}`;
 

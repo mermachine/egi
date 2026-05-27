@@ -288,6 +288,13 @@ export class Runner extends EventEmitter {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
     if (this.idleMs <= 0) return;
+    // Don't arm the idle timer unless egi is actually FREE to act on its own:
+    //  - a human holds the wheel (benched, not idle), OR
+    //  - the body is busy (cutscene incl. silent stretches / gather / craft /
+    //    zoning — the plugin's `activity` signal). "No events" ≠ "idle".
+    // Walking is already covered: the turn blocks on the arrival ack. Whatever
+    // flips us back to free (driver→egi, or activity busy=false) calls resetIdle.
+    if (this.driver === "human" || this.status.status.busy) return;
     const t = setTimeout(() => this.onIdle(), this.idleMs);
     (t as { unref?: () => void }).unref?.();
     this.idleTimer = t;

@@ -70,6 +70,12 @@ internal sealed class PerceptionPump : IDisposable
 
     private Vector3? lastLocationPosition;
 
+    /// <summary>Cached "busy" state (cutscene / gather / craft / occupied /
+    /// zoning) for edge-only activity emission. Touched on the condition
+    /// callback + framework thread only.</summary>
+    private bool busyCached;
+    private string? busyKind;
+
     private DateTime lastEntityNearbyEmit = DateTime.MinValue;
     /// <summary>Signature of the last-emitted nearby set, for change-only emission.</summary>
     private string lastEntitySignature = "";
@@ -383,26 +389,73 @@ internal sealed class PerceptionPump : IDisposable
 
     private void OnConditionChange(ConditionFlag flag, bool value)
     {
-        if (flag != ConditionFlag.InCombat) return;
-        if (value == inCombatCached) return; // Dalamud's contract is "actual changes only" but be defensive.
-        inCombatCached = value;
-        server.BroadcastEvent(new CombatStateEvent { InCombat = value });
+        if (flag == ConditionFlag.InCombat && value != inCombatCached)
+        {
+            inCombatCached = value;
+            server.BroadcastEvent(new CombatStateEvent { InCombat = value });
 
-        if (value)
-        {
-            // Combat started. In solo_mode the agent can't fight and is too
-            // slow to dodge, so the plugin owns the reflex. EmitDanger gates on
-            // mode + cooldown, so this is a no-op in coop.
-            EmitDanger("combat_started", FindNearestHostile());
+            if (value)
+            {
+                // Combat started. In solo_mode the agent can't fight and is too
+                // slow to dodge, so the plugin owns the reflex. EmitDanger gates on
+                // mode + cooldown, so this is a no-op in coop.
+                EmitDanger("combat_started", FindNearestHostile());
+            }
+            else
+            {
+                // Combat ended — reset the HP throttle so a fresh future combat
+                // emits its first hp_changed without being suppressed by a
+                // stale "we just sent X% recently" gate.
+                lastHpPercentSent = -1;
+                lastHpEmit = DateTime.MinValue;
+            }
         }
-        else
-        {
-            // Combat ended — reset the HP throttle so a fresh future combat
-            // emits its first hp_changed without being suppressed by a
-            // stale "we just sent X% recently" gate.
-            lastHpPercentSent = -1;
-            lastHpEmit = DateTime.MinValue;
-        }
+
+        // Any condition change might flip the body's *busy* state — a cutscene
+        // starting/ending, gathering, crafting, an NPC event, zoning. Recompute
+        // and emit on the edge so consumers can gate idle-initiative on "free"
+        // rather than on event-silence (a silent cutscene emits nothing else).
+        UpdateBusy();
+    }
+
+    /// <summary>Recompute the busy state; emit an ActivityEvent on a change.</summary>
+    private void UpdateBusy()
+    {
+        var (busy, kind) = ComputeBusy();
+        if (busy == busyCached && kind == busyKind) return;
+        busyCached = busy;
+        busyKind = kind;
+        server.BroadcastEvent(new ActivityEvent { Busy = busy, Kind = kind });
+    }
+
+    /// <summary>
+    /// Is the body occupied in something the agent should NOT be re-prompted
+    /// through? Checked in priority order so <c>kind</c> is the most salient
+    /// reason. Combat is deliberately NOT here — it's handled separately (the
+    /// danger reflex + the consumer's own combat check), and it's a state the
+    /// agent is meant to react to, not sit silently-idle through.
+    /// </summary>
+    private (bool busy, string? kind) ComputeBusy()
+    {
+        if (condition[ConditionFlag.OccupiedInCutSceneEvent]
+            || condition[ConditionFlag.WatchingCutscene]
+            || condition[ConditionFlag.WatchingCutscene78])
+            return (true, "cutscene");
+        if (condition[ConditionFlag.BetweenAreas] || condition[ConditionFlag.BetweenAreas51])
+            return (true, "zoning");
+        if (condition[ConditionFlag.Gathering])
+            return (true, "gathering");
+        if (condition[ConditionFlag.Crafting])
+            return (true, "crafting");
+        if (condition[ConditionFlag.OccupiedInEvent]
+            || condition[ConditionFlag.OccupiedInQuestEvent]
+            || condition[ConditionFlag.OccupiedSummoningBell]
+            || condition[ConditionFlag.Occupied30]
+            || condition[ConditionFlag.Occupied33]
+            || condition[ConditionFlag.Occupied38]
+            || condition[ConditionFlag.Occupied39])
+            return (true, "occupied");
+        return (false, null);
     }
 
     // --- framework tick: location, entity_nearby, hp_changed ---

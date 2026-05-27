@@ -45,7 +45,7 @@ Everything is env-vars first, with `--flag value` overrides.
 | `EGI_EFFORT` | `--effort` | `medium` | Thinking/effort dial: `low`→`max`. Bump for richer deliberation. |
 | `EGI_THINKING` | `--thinking` | `adaptive` | `adaptive` or `off`. Adaptive thinking is summarized into the journal. |
 | `EGI_MAX_TOKENS` | `--max-tokens` | `2048` | Output cap per turn. |
-| `EGI_IDLE_MS` | `--idle-ms` / `--no-idle` | `45000` | How long the world stays quiet before the agent is offered initiative. 0 / `--no-idle` = pure reactive. |
+| `EGI_IDLE_MS` | `--idle-ms` / `--no-idle` | `300000` | How long the world stays quiet before the agent is offered initiative (5 min). Paused entirely while a human holds the wheel. 0 / `--no-idle` = pure reactive. |
 | `EGI_GOAL` | `--goal` | _(MSQ/explore)_ | The standing orientation woven into the system prompt. |
 | `EGI_JOURNAL_DIR` | `--journal-dir` | `./egi-journal` | Where the `.jsonl` + `.md` journals are written. |
 | `EGI_MAX_TURNS` | `--max-turns` | `40` | History window (turns) the model re-reads each turn; the full record is always in the journal. |

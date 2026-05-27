@@ -259,6 +259,24 @@ reflex.
 On `danger`, the agent's honest options stay narrative (be afraid, narrate
 it) plus, in `coop_mode`, waiting for the human to take the wheel.
 
+### `activity`
+The body's **busy** state changed — whether it's occupied in something the agent
+should NOT be re-prompted to act through: a cutscene (including silent video
+stretches with no text), gathering, crafting, an NPC event, or zoning.
+Edge-triggered — emitted only when `busy` flips.
+```json
+{ "type": "activity", "timestamp": "...", "busy": true, "kind": "cutscene" }
+```
+`kind` is `"cutscene" | "zoning" | "gathering" | "crafting" | "occupied"`, or
+`null` when `busy` is false. Derived from the game's condition flags, so it's
+accurate even when the wire is otherwise silent.
+
+**Why this exists:** *"no events" is not "idle."* A consumer that re-prompts the
+agent after a quiet interval must distinguish a genuinely idle body from one
+that's merely busy — a silent cutscene emits nothing else. Consumers gate
+idle-initiative on this: offer the agent its own initiative only when the body
+is **free** (and not in combat, and the agent — not a human — is driving).
+
 ## Help
 
 ### `help_requested`

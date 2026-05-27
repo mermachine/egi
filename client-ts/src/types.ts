@@ -168,6 +168,18 @@ export interface CombatStateEvent extends BaseEvent {
   inCombat: boolean;
 }
 
+/**
+ * The body's "busy" state changed — whether it's occupied in something the
+ * agent shouldn't be re-prompted to act through (a cutscene incl. silent video
+ * stretches, gathering, crafting, an NPC event, zoning). Edge-triggered.
+ * Consumers gate idle-initiative on this — "no events" ≠ "idle".
+ */
+export interface ActivityEvent extends BaseEvent {
+  type: "activity";
+  busy: boolean;
+  kind: "cutscene" | "zoning" | "gathering" | "crafting" | "occupied" | null;
+}
+
 export interface HpChangedEvent extends BaseEvent {
   type: "hp_changed";
   hpPercent: number;
@@ -257,6 +269,7 @@ export type EgiEvent =
   | ChatEvent
   | EmoteReceivedEvent
   | CombatStateEvent
+  | ActivityEvent
   | HpChangedEvent
   | DangerEvent
   | InventoryChangeEvent

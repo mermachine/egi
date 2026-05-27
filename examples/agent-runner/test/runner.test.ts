@@ -161,6 +161,24 @@ describe("Runner loop", () => {
     expect(received.some((c) => c.type === "emote")).toBe(true);
   });
 
+  it("does not offer initiative while the body is busy (cutscene), and resumes when free", async () => {
+    const { server, runner, received } = await setup({
+      idleMs: 150,
+      script: (req) =>
+        /world is quiet/.test(lastUserText(req))
+          ? { text: "looking around", tools: [{ name: "emote", input: { emote: "lookout" } }] }
+          : { text: "watching" },
+    });
+    await runner.start();
+    server.emitEvent({ type: "activity", busy: true, kind: "cutscene" });
+    await delay(450); // well past idleMs — but busy is not idle, so no initiative
+    expect(received.some((c) => c.type === "emote")).toBe(false);
+
+    server.emitEvent({ type: "activity", busy: false, kind: null }); // the scene ends
+    await waitFor(() => received.some((c) => c.type === "emote"), 4000);
+    expect(received.some((c) => c.type === "emote")).toBe(true);
+  });
+
   it("suspends write commands while a human holds the wheel, and resumes after", async () => {
     const { server, runner, received } = await setup({
       driver: "human",
