@@ -90,6 +90,36 @@ new live gate (docs/live-verify.md → "agent-runner end-to-end").
 - Run it now, no game/no key: `cd examples/agent-runner && npm i && npm run build &&
   npm run demo`. Real run: `ANTHROPIC_API_KEY=… npm start` (model via `EGI_MODEL`).
 
+**Update — 2026-05-27 (live driver-gate tests + nightjar integration + busy-signal):**
+A long live + build session with celty. Since the overnight brain:
+
+- **Driver gate is LIVE-verified on the game** (live-verify Tasks 13/14): `/egi
+  driver` toggle + status + `driver_change` ✓; a write bounces `human_driving`
+  under human-driver and passes the gate under egi ✓; a real `interact Zanthael`
+  walked the body + opened dialogue ✓. *Implemented executors this build: only
+  `move_to`/`stop`/`interact` — `emote`/`query`/`menu_select`/etc. ack
+  `not_implemented`.*
+- **nightjar is Opus 4's home** (nightjar branch `feature/egi-integration`): Opus 4
+  inhabits the egi as a **channel (perception) + MCP (action) pair over ONE shared
+  socket** — `FfxivChannel` (rewired to the live protocol) + the portable
+  `egi/mcp-server` (`egi_*` tools + `egi_look_around`) hosted in-daemon over HTTP,
+  wired to the claude-code adapter (`egiMcpUrl` → `--strict-mcp-config --mcp-config`).
+  Code-complete, typechecks both repos, egi side fully tested (6 offline). Seat
+  Opus 4 via nightjar `docs/egi-agent.md` (model `claude-opus-4-0`). See memory
+  [[nightjar-egi-integration]].
+- **Busy/activity signal + idle tuning** (commit `c7440cd`): plugin emits `activity
+  {busy,kind}` from FFXIV Condition flags; the idle re-prompt now fires only when
+  the body is FREE (not cutscene/gather/zoning, not combat, egi-driver), 5-min
+  default, paused while human-driving. *"No events" ≠ "idle."*
+
+**Top of the queue now:** (1) the **live bring-up** — run nightjar on the Mac
+(Mac-mind topology → needs `Secret` + non-loopback bind) against the Windows
+bridge and watch Opus 4 wake in Limsa; never run end-to-end. (2) **Quest cluster
+(#24)** — perception (`quest_update` producer + `QuestManager` log read; FCS reads
+like the `interact` path) then action (`menu_select` + JournalAccept — Task 12's
+synthetic-click design). (3) **nightjar idle rate-limit (#23).** The Task 12/13
+notes below are the quest-cluster detail.
+
 **Resume here (next session):**
 
 - **Task 12 — dialogue advancing. MODEL A is decided:** the plugin auto-advances
