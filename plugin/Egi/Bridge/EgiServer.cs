@@ -69,6 +69,15 @@ internal sealed class EgiServer : IAsyncDisposable
     public string? ActiveRemote => active?.RemoteEndpoint;
 
     /// <summary>
+    /// Bumped on every successful inhabitant handshake. The PerceptionPump
+    /// reads this each framework tick and, on change, re-introduces the world
+    /// (location + entity_nearby) to the freshly-connected agent — the fix for
+    /// spawn-blindness, since those events are otherwise emit-on-change.
+    /// </summary>
+    public int ConnectionGeneration => Volatile.Read(ref connectionGeneration);
+    private int connectionGeneration;
+
+    /// <summary>
     /// Enqueue a wire event for the currently-connected agent, if any. Safe
     /// to call from any thread; no-op if no agent is connected. The bounded
     /// outbound channel is drop-oldest, so this never blocks the caller —
@@ -295,6 +304,10 @@ internal sealed class EgiServer : IAsyncDisposable
             incumbent = active;
             session = new EgiSession(ws, remote, OnInboundCommand, log, cts!.Token);
             active = session;
+            // A new inhabitant has woken: bump the generation so the perception
+            // pump re-introduces the world (location + entity_nearby) to them
+            // on its next framework tick.
+            Interlocked.Increment(ref connectionGeneration);
         }
 
         if (incumbent != null)

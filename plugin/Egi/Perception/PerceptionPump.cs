@@ -70,6 +70,12 @@ internal sealed class PerceptionPump : IDisposable
 
     private Vector3? lastLocationPosition;
 
+    /// <summary>Last connection generation we re-introduced the world for. A
+    /// change (a new inhabitant connected) invalidates the spatial throttle so
+    /// we re-emit a fresh location + entity_nearby snapshot — see
+    /// <see cref="EgiServer.ConnectionGeneration"/>.</summary>
+    private int lastConnectionGeneration;
+
     /// <summary>Cached "busy" state (cutscene / gather / craft / occupied /
     /// zoning) for edge-only activity emission. Touched on the condition
     /// callback + framework thread only.</summary>
@@ -485,6 +491,21 @@ internal sealed class PerceptionPump : IDisposable
 
     private void TickLocationAndEntities()
     {
+        // A newly-woken inhabitant is spawn-blind: location and entity_nearby
+        // are emit-on-change, so without a nudge a fresh connection perceives
+        // nothing until the body crosses a threshold. On each new inhabitant,
+        // invalidate the spatial throttle so this very tick re-emits a fresh
+        // location + entity_nearby — the world reintroduces itself to a
+        // newly-woken egi.
+        var generation = server.ConnectionGeneration;
+        if (generation != lastConnectionGeneration)
+        {
+            lastConnectionGeneration = generation;
+            lastLocationPosition = null;
+            lastEntitySignature = "";
+            lastEntityNearbyEmit = DateTime.MinValue;
+        }
+
         var player = objectTable.LocalPlayer;
         if (player == null) return; // not logged in / between zones
 
