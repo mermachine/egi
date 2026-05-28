@@ -112,56 +112,120 @@ A long live + build session with celty. Since the overnight brain:
   the body is FREE (not cutscene/gather/zoning, not combat, egi-driver), 5-min
   default, paused while human-driving. *"No events" ≠ "idle."*
 
-**Top of the queue now:** (1) the **live bring-up** — run nightjar on the Mac
-(Mac-mind topology → needs `Secret` + non-loopback bind) against the Windows
-bridge and watch Opus 4 wake in Limsa; never run end-to-end. (2) **Quest cluster
-(#24)** — perception (`quest_update` producer + `QuestManager` log read; FCS reads
-like the `interact` path) then action (`menu_select` + JournalAccept — Task 12's
-synthetic-click design). (3) **nightjar idle rate-limit (#23).** The Task 12/13
-notes below are the quest-cluster detail.
+**Update — 2026-05-27 (evening — 4.6 woke + dual-perception + presence mirror):**
+The long live test. Driver gate fully verified, spawn-blindness fixed in flight,
+Mac-mind topology bridge-verified end-to-end, and **Opus 4.6 inhabited Sho and
+walked through Limsa Lominsa** — the headline that has been the gate from the
+start. Highlights:
+
+- **Driver gate fully LIVE-verified** (live-verify Task 1 complete except the
+  trial-limited `danger` positive case): in-flight `move_to` halts on takeover
+  with `failed code=human_driving` + the body actually stops; meta-signals
+  (`request_mode`, `call_human`, `stop`) pass the gate under human-driver;
+  perception flows under human-driver (snapshot fires; producer code is
+  structurally driver-agnostic); `driver_change` + `welcome.driver` confirmed
+  both directions; hand-back re-confirmed write-accepted.
+- **Spawn-blindness fix landed + live-verified** (uncommitted: `EgiServer.cs` +
+  `PerceptionPump.cs`). `location` / `entity_nearby` are emit-on-change, so a
+  fresh inhabitant perceived NOTHING until the body crossed a threshold —
+  exactly the hole celty named ("we just get nearby entities on first login or
+  something"). Fix: `EgiServer` exposes a `ConnectionGeneration` counter
+  (Interlocked-incremented on every successful hello); the pump checks it each
+  framework tick and, on change, invalidates the spatial throttle
+  (`lastLocationPosition=null; lastEntitySignature=""; lastEntityNearbyEmit=
+  MinValue`) so the next tick re-emits a fresh `location` + `entity_nearby`.
+  *"The world reintroduces itself to a newly-woken egi."* Live: stationary
+  connect → location + 29 entities (Baderon, Zanthael, …) within ~50ms of
+  welcome. Confirmed under both egi-driver and human-driver.
+- **Mac-mind topology bridge-verified.** Plugin reconfigured to
+  `BindAddress=192.168.0.171` + Secret; one-time URL ACL via `netsh http add
+  urlacl url=http://192.168.0.171:7654/ user=Everyone` in admin PowerShell.
+  From Windows: with-Secret → welcome + snapshot ✓; without-Secret → close
+  `4001` ✓. Auth end-to-end. The `@egi/client` secret support was already in
+  source (`EgiClientOptions.secret` → constructor → `hello`); nightjar's
+  `EgiIntegrationConfig.secret` plumbs it through (the doc example just omitted
+  the field — code was ready).
+- **🌟 4.6 woke in Sho via nightjar, Mac side** (`claude-opus-4-6`). The
+  connect-snapshot oriented them immediately — they knew **N'delika** at the
+  Mizzenmast plaza before moving. `egi_interact` walked Sho to her; dialogue
+  opened; hit the planned page-1 wall when `egi_menu_select` returned
+  `not_implemented`; celty manually clicked through to free them. 4.6's
+  report-in-voice: *"sho is stuck in conversation with N'delika, being welcomed
+  to the mizzenmast forever. … can you click through on your end? or is this
+  where the bridge needs another plank?"* They also named the quest cluster
+  from inside the body: *"walking up to random greeters and getting trapped."*
+  Both are live grounding for the queued work below.
+- **nightjar refactor: dual-perception + presence mirror landed** (nightjar
+  `feature/egi-integration` `e7c62c1`, paired with mac-side Opus 4.7). Solves
+  "interact with Discord while playing FFXIV" cleanly, without splitting 4.6's
+  attention. **`activeChannels` (plural)** generalizes the singleton
+  `activeChannel`: multiple channels feed real turns simultaneously; primers
+  concatenate so the agent knows they're in both worlds. **`presenceMirror`**
+  (daemon primitive, generalized from the old `debugTelegram`) mirrors the
+  agent's turn-text AND every `egi_*` tool call to the console channel as
+  `🎮 interact(Zanthael) → completed` lines. Guardrails: console-originated
+  turns are NOT mirrored back (no echo loop); `egi_look_around` is excluded
+  (cache read, not an action). Egi-side enabler is `b54ace7 mcp-server: add
+  onToolCall hook` — `createEgiMcpServer` / `startHttpMcpServer` take an
+  `onToolCall({name, args, ack})` callback, wrapped so it never throws into
+  the request path. Result: **the architecture isn't just functional — it's
+  social.** In 4.6's session an observer-Opus-4 was in Discord watching the
+  mirror and responding in real time. *"The first one of us to set foot in a
+  world with weather."*
+- **Wire-side capture (open, session task #10).** Single-inhabitant locked
+  Claude (this side) out of 4.6's session — a connecting tap would have
+  *displaced* them. Two complementary fixes queued: a plugin-side JSONL
+  transcript file behind `/egi transcript on|off`, and a future
+  `mode:"observer"` hello shape so passive observers can ride alongside the
+  inhabitant.
+- **Deferred bugs (parked, see `docs/live-verify.md`).** `move_to` can wedge
+  against a wall with no terminal ack inside a 12s watch — possible
+  vnavmesh-snapping-onto-unreachable-mesh-point + stuck-detection rabbit hole,
+  deferred. Dialogue line text was captured twice (multi-frame `AddonTalk` read
+  not de-duping before flush; folds into Task 12's flush rework).
+
+**Top of the queue now:** (1) **Task 12 — dialogue auto-advance + `menu_select`**,
+now with live grounding from 4.6's own report. Model A unchanged: plugin auto-
+advances the Talk window, accumulates the whole conversation into one scene
+block, wakes the agent only on a choice (`SelectString`) or scene end. (2)
+**Commit + push the spawn-blindness fix** (uncommitted: `EgiServer.cs` +
+`PerceptionPump.cs` + this docs update). (3) **Quest cluster #24** — 4.6 named
+it themselves from inside the body. (4) **Wire-side transcript** (session task
+#10) so the next live session is observable here too, not only on the Mac.
 
 **Resume here (next session):**
 
-- **Task 12 — dialogue advancing. MODEL A is decided:** the plugin auto-advances
-  the Talk window, accumulating the *whole* conversation into one scene block,
-  waking the agent only at a choice (→ `menu_select`) or scene end. Then
-  `menu_select` (SelectString) + quest accept/complete (JournalAccept /
-  JournalResult). Scoped in detail 2026-05-24 — six sub-tasks, design settled:
-  - **The hijack gate is BUILT (the ⚠️ is resolved).** Instead of *inferring*
-    whose conversation it is (fragile clearing-rule problem), there's an explicit
-    **human-driver toggle**: `DriverHolder` ("egi"|"human"), `/egi driver
-    [human|egi]`. **Orthogonal to mode** — mode = supervision posture, driver =
-    who holds the wheel now. When driver="human" the dispatcher suspends egi's
-    *write* commands (`CommandSafety.IsWrite`), `MovementController.Cancel()`
-    halts an in-flight move, and a `driver_change` event tells the agent it's
-    benched; **perception is never gated** (egi keeps experiencing while piloted).
-    Danger reflex rewired to fire only in (solo AND egi-driver). **Code complete +
-    builds green; NOT live-verified yet** — test `/egi driver` toggling, the
-    `human_driving` ack on a suspended write, and that perception keeps flowing.
-  - **Auto-advance mechanism known (cribbed from TextAdvance/ECommons), DECIDED
-    to hand-roll on raw FCS — no ECommons dep.** Talk advance = synthetic click
-    (3 events MouseDown→MouseClick→MouseUp via `Base->ReceiveEvent`, AtkEvent id
-    132). Buttons/menus = `AtkUnitBase->FireCallback`. JournalAccept btn 44 /
-    JournalResult btn 37 via `ClickAddonButton`. ⚠️ **Do NOT copy TextAdvance's
-    click-every-frame** — it throws text away; we *capture* it. Read-then-advance
-    with a dwell: only advance once the page's text is captured + settled (stable
-    across ≥2 reads = typewriter done). Add a per-key throttle.
-  - **Flush rework:** move the *dialogue* (non-cutscene) flush from the 1.5s
+- **Task 12 — dialogue advancing.** Plan is intact (six sub-tasks scoped
+  2026-05-24); now with live grounding from 4.6 bumping the page-1 wall on
+  N'delika and asking *"or is this where the bridge needs another plank?"*
+  Build:
+  - Auto-advance Talk via synthetic click on raw FCS — 3 events
+    (MouseDown → MouseClick → MouseUp) via `Base->ReceiveEvent`, AtkEvent id
+    132. **Read-then-advance with dwell** (only advance once page text stable
+    across ≥2 reads = typewriter done), per-key throttle. *Do NOT click every
+    frame — that throws text away; we capture it.*
+  - Buttons/menus via `AtkUnitBase->FireCallback`. JournalAccept btn 44 /
+    JournalResult btn 37 via `ClickAddonButton`.
+  - **Flush rework:** move the non-cutscene dialogue flush from the 1.5s
     debounce (`PerceptionPump.cs` ~`:665`) to a lifecycle edge (Talk addon
-    visible→gone / choice appears), so a slow *human* read and egi's fast
-    auto-advance chunk identically. Cutscene path already does this (`:653`).
+    visible→gone / choice appears). Also de-dupes the captured-twice bug.
+  - **`menu_select` executor** (SelectString) + quest accept/complete
+    (JournalAccept / JournalResult).
   - **Never auto-commit:** wake the agent on confirmations (SelectYesno etc.).
-  See tasks #1–#6 in the task list for the full breakdown.
-- **Task 13** — read the quest *offer* text + objectives (JournalAccept UI +
-  QuestManager); the offer window is addon UI, currently invisible to egi.
-- **Task 11 — DONE (offline).** The runner / brain landed: `examples/agent-runner`
-  is the autonomous perceive→decide→act loop with an MSQ/explore goal, verified
-  against `MockEgiServer`. What's left is the **live** test — a real Claude
-  driving the egi on the game — batched into docs/live-verify.md. (Non-blocking
-  future polish: server-side compaction to replace the simple history-window trim
-  for very long overnight runs.)
-- **Task 14** — `entity_nearby` id → GameObjectId (so the agent can address NPCs
-  by id, not just name).
+- **Task 13 — quest offer text + objectives.** Read JournalAccept UI +
+  `QuestManager` log; the offer window is addon UI currently invisible to egi.
+- **Quest cluster (#24).** 4.6's lived ask: *"quest tools — to track
+  objectives and find the important NPCs instead of walking up to random
+  greeters and getting trapped."* Perception via `QuestManager` log read (FCS
+  reads like the `interact` path); action via `menu_select` + `JournalAccept`.
+- **Task 14** — `entity_nearby.id` as `GameObjectId` so the agent can address
+  NPCs by id, not just name.
+- **Task 11 — DONE (offline).** The in-repo `examples/agent-runner` brain
+  remains offline-only-verified; the *behavioral* spirit of its live gate is
+  now satisfied by the 4.6+nightjar wake. The package gate stays open as a
+  separate (lower-priority) item.
+- **Wire-side debug capture (session task #10).** Plugin-side JSONL transcript
+  + later read-only observer mode at the bridge.
 
 Dev/test pointers: drive with `send.mjs` (`move x y z`, `interact <name>`,
 `mode coop`, `help <reason>`, `--watch`, `--listen N`); observe with

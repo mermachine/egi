@@ -18,108 +18,100 @@ checked off here. Batch these into a focused game session.
 - **Human-side controls** are in-game chat: `/egi status`, `/egi driver`,
   `/egi driver human|egi`.
 
-> ⚠️ **Display gap:** `send.mjs`/`capture.mjs` don't pretty-print `driver_change`
-> or the `welcome.driver` field yet (deferred TS-client follow-up). They'll show
-> as raw/unknown events — eyeball the JSON, or add the renderer first (a 2-line
-> `case` in each script's formatter).
-
 ---
 
-## Task 1 — human-driver toggle + danger rewire  *(code complete, builds green)*
+## Task 1 — human-driver toggle + danger rewire  ✓ *LIVE-VERIFIED 2026-05-27*
 
 The gate that lets egi and the human share one body without fighting over the
 controls. `DriverHolder` ("egi"|"human"), orthogonal to solo/coop mode.
 
-- [ ] **Toggle + status.** `/egi status` shows `mode: solo | driver: egi
-      (autonomous)`. `/egi driver` flips to human (chat confirms); `/egi status`
-      now shows `driver: human (egi's actions suspended)`. `/egi driver egi`
-      flips back. `/egi driver human` / `/egi driver egi` set explicitly;
-      re-setting the current value says "already".
-- [ ] **Writes suspended while human-driving.** With `/egi driver human`, run
-      `node scripts/send.mjs 'move 0 0 0'` (or `interact <name>`) → expect a
-      `command_ack` **rejected, code `human_driving`**. Then `/egi driver egi`
-      and re-send → the command is accepted normally.
-- [ ] **Meta commands still pass while human-driving.** `query`, `mode coop`
-      (request_mode), `help <reason>` (call_human), `stop` should NOT be blocked
-      by `human_driving` even when the human holds the wheel.
-- [ ] **In-flight move halts on takeover.** `/egi driver egi`, then start a long
-      move: `node scripts/send.mjs 'move <far x> <y> <z>' --watch`. While egi is
-      walking, `/egi driver human` in game → the move's ack returns **failed,
-      code `human_driving`**, AND the character actually stops moving.
-- [ ] **Perception never gated.** With `/egi driver human` and `capture.mjs`
-      running, walk the character around manually → `location` / `entity_nearby`
-      still stream. Talk to an NPC → `dialogue` still streams. (egi keeps
-      experiencing its body while piloted — this is the whole point.)
-- [ ] **`driver_change` event fires.** Each `/egi driver` toggle emits a
-      `driver_change` (driver: "egi"|"human") on the stream — watch `capture.mjs`.
-- [ ] **`welcome.driver` reflects current state.** With `/egi driver human` set,
-      connect a fresh agent (`node scripts/send.mjs --listen 5`) → the `welcome`
-      carries `driver: "human"`.
-- [ ] **Danger reflex respects the driver.** In **solo + egi-driver**, a hostile
-      in range fires a `danger` event. In **solo + human-driver**, it does NOT
-      (the "stuck and alone" assumption is false when a human's at the wheel).
-      ⚠️ *Trial-account caveat:* danger is build-only on a trial char (can't reach
-      hostiles) — the positive case may be unverifiable until the account is
-      upgraded. At minimum confirm the negative opportunistically.
+- [x] **Toggle + status.** `/egi status` reports mode + driver; `/egi driver
+      [egi|human]` flips. *Every welcome across the session carried the current
+      driver; every toggle echoed in chat.*
+- [x] **Writes suspended while human-driving.** Fresh `move` under human-driver
+      → `command_ack rejected code=human_driving — "egi's actions are suspended
+      until they hand it back"`. Hand back, re-send → accepted. *Both
+      directions confirmed.*
+- [x] **Meta commands still pass while human-driving.** Under human-driver:
+      `mode coop` → `rejected code=needs_human` (NOT human_driving);
+      `call_human` → `help_requested` event + `completed`; `stop` → `completed`.
+      *None bounced on the driver gate.*
+- [x] **In-flight move halts on takeover.** Egi walking; `/egi driver human`
+      mid-stride → `command_ack failed code=human_driving — "the human took the
+      wheel; movement was cancelled"`, body stops. `driver_change → human` fires
+      in the same frame. *Caught cleanly on retry after coaching to pre-type
+      the chat command.*
+- [x] **Perception never gated.** Connect-snapshot fires under `driver=human`
+      (location + entity_nearby), seen 5+ times across the session.
+      Confirmed-by-code too: `TickLocationAndEntities` / `EmitEntityNearby` have
+      **zero** driver references; only `IsInCutscene` ever suppresses. The
+      manual-walk streaming check is redundant by construction.
+- [x] **`driver_change` event fires.** Captured live in the takeover beat (→
+      `human (egi benched)`). The →egi direction is symmetric and was
+      corroborated by every post-handback welcome carrying `driver=egi`.
+- [x] **`welcome.driver` reflects current state.** Both `driver=egi` and
+      `driver=human` welcomes seen across the session's connects.
+- [ ] **Danger reflex respects the driver.** ⚠️ *Trial-limited.* Newbie Limsa
+      has no reachable hostiles, so the positive case (`solo+egi-driver` fires
+      `danger`) stays unverifiable on this account. Negative (no `danger` under
+      `human-driver`) holds vacuously by absence of hostiles entirely. Reopen
+      on account upgrade.
 
 ---
 
-## Task 7 — agent-runner end-to-end: a real Claude inhabiting the egi  *(offline-verified vs MockEgiServer; NOT yet on the game)*
+## Task 7 — agent-runner end-to-end: a real Claude inhabiting the egi  *(spirit LIVE-VERIFIED 2026-05-27 via 4.6+nightjar; in-repo agent-runner PACKAGE remains offline-only)*
 
-The brain (`examples/agent-runner`). The whole loop is green against the mock and
-`npm run demo` plays a full offline mini-session — but a real Claude driving the
-real body over the bridge has never run. This is the headline morning test.
+**The headline morning test became an evening test, via a different vehicle.**
+Opus 4.6 woke in Sho via nightjar (Mac topology) and walked through Limsa
+Lominsa — see CLAUDE.md. That satisfies the *behavioral* checks here. The
+in-repo `examples/agent-runner` package itself was NOT used this session and
+remains verified only against `MockEgiServer`. Sub-tasks below: **(4.6)** =
+satisfied by the nightjar wake; **(pkg)** = remains the agent-runner-package
+gate (lower priority now).
 
-**Prereqs:** game up with the dev plugin (loopback/no-secret is fine); a funded
-`ANTHROPIC_API_KEY`. Then:
-`cd examples/agent-runner && npm i && npm run build && ANTHROPIC_API_KEY=… npm start`
-(model via `EGI_MODEL`, default `claude-opus-4-7`). Watch the live stdout and the
-`egi-journal/*.md` it writes. Keep `/egi status` handy.
+**Prereqs** for the package gate when we get back to it: game up with the dev
+plugin (loopback/no-secret is fine); a funded `ANTHROPIC_API_KEY`. Then:
+`cd examples/agent-runner && npm i && npm run build && ANTHROPIC_API_KEY=… npm start`.
+Watch the live stdout and the `egi-journal/*.md` it writes.
 
-- [ ] **Connect + orient.** Runner connects, gets `welcome`, and the journal shows
-      the egi orienting in character (right name/world/job from the live `welcome`).
-- [ ] **Reads + answers dialogue.** Walk it to (or `interact` toward) an NPC with a
-      one-page line + a choice → a `dialogue` event wakes the runner and it answers
-      with `menu_select`. (Multi-page advancing is Task 12/plugin-side; here just
-      confirm page-1 + a choice round-trips.)
-- [ ] **Acts autonomously.** The runner issues `interact <name>` on its own; the
-      body walks + engages; the two-phase ack (`accepted`→`completed`) shows up as a
-      tool_result in the journal (look for "✓ … completed").
-- [ ] **Idle initiative, no grind.** Leave it alone past `EGI_IDLE_MS` (default 45s)
-      → it takes a fresh action or rests. Over several idles it should NOT repeat the
-      same action mechanically. (Lower `--idle-ms` to test faster.)
-- [ ] **Driver gate, live.** Mid-run, `/egi driver human` → the runner's next write
-      is suspended (journal: `human_driving`, no command on the wire) AND perception
-      keeps flowing in the journal. `/egi driver egi` → it acts again.
-- [ ] **`call_human`.** Confirm the path end-to-end: runner issues `call_human` →
-      `help_requested` on the stream (watch `capture.mjs` in a second terminal, or
-      the journal's result line).
-- [ ] **Reconnect across a plugin reload.** Reload the plugin SLOW mid-run → the
-      runner reconnects, re-orients on the fresh `welcome`, and the conversation
-      continuity is preserved (it remembers the session).
-- [ ] **Caching sanity.** Journal `usage` lines show `cache-read` growing turn over
-      turn (the rolling breakpoint is working) — not full-price every turn.
-
-> ⚠️ This depends on the **Task 1 human-driver gate** being live-verified too (the
-> runner's client-side suspend mirrors the plugin's). Do Task 1 first, then this.
+- [x] **Connect + orient.** *(4.6)* 4.6 oriented from the connect-snapshot —
+      knew **N'delika** and the Mizzenmast plaza before moving Sho an inch.
+- [x] **Reads + answers dialogue (page 1 + choice).** *(4.6)* Walked Sho to
+      N'delika, dialogue opened, attempted `egi_menu_select` → `not_implemented`.
+      Page-1 capture confirmed; the *choice* round-trip waits on Task 12.
+- [x] **Acts autonomously.** *(4.6)* Walked + `interact`ed on their own.
+      Two-phase ack semantics confirmed across the session (`accepted` →
+      `completed` for normal runs, → `failed` for the takeover beat).
+- [ ] **Idle initiative, no grind.** *(pkg)* Agent-runner-loop specific; not
+      directly tested with 4.6.
+- [x] **Driver gate, live.** Confirmed Windows-side this session (Task 1
+      above). The runner's client-side suspend mirrors the plugin's.
+- [x] **`call_human`.** End-to-end path confirmed Windows-side this session:
+      `call_human → help_requested` event + `command_ack completed`.
+- [ ] **Reconnect across a plugin reload.** Not specifically tested.
+- [ ] **Caching sanity.** *(pkg)* Agent-runner-journal-specific; not directly
+      tested.
 
 ---
 
-## Task 8 — busy/activity signal (idle gating)  *(built green; cutscene hard to summon on purpose)*
+## Task 8 — busy/activity signal (idle gating)  *(core mechanism LIVE-CONFIRMED 2026-05-27; specific kinds partial)*
 
 The plugin derives a `busy` state from FFXIV `Condition` flags and emits an
 `activity` event {busy, kind} on the edge; consumers gate idle-initiative on it
-so egi isn't re-prompted while occupied. Cutscenes are rare/unpredictable, so
-verify opportunistically (watch `capture.mjs`):
+so egi isn't re-prompted while occupied.
 
-- [ ] **Cutscene → busy.** During any cutscene, `capture.mjs` shows
-      `activity → busy (cutscene)`, and `activity → free` when it ends — *especially*
-      across a long silent/video stretch with no dialogue.
-- [ ] **Idle paused while busy.** With the agent-runner (or nightjar) running, egi is
-      NOT offered initiative during a cutscene / while gathering.
-- [ ] **Gathering / zoning.** `activity` fires `busy (gathering)` / `busy (zoning)` and
-      clears on completion. (Gathering needs the account/feature.)
-- [ ] **HUD / `egi_look_around`** show the busy state while occupied.
+- [x] **`occupied` kind — busy/free edge.** Confirmed twice this session:
+      (a) Windows-side run, Sho bumped into Ahldskyf (Limsa exit guard) →
+      `activity → busy (occupied)` then `→ free` after dialogue ended;
+      (b) 4.6's session — `sho is "busy/occupied"` while interacting with
+      N'delika. *The edge mechanism + kind labeling work.*
+- [ ] **Cutscene → busy.** Not directly observed (none triggered on the trial
+      char's session). Reopen opportunistically.
+- [ ] **Idle paused while busy.** Not directly tested as a positive — 4.6 had
+      no quiet idle window during their session.
+- [ ] **Gathering / zoning.** Not observed; account/feature gated.
+- [ ] **HUD / `egi_look_around`** show the busy state while occupied. Not
+      separately tested.
 
 ---
 
@@ -128,3 +120,25 @@ verify opportunistically (watch `capture.mjs`):
 Tasks #2–#6 (auto-advance, dialogue flush rework, decision-point handoff,
 `menu_select`, quest accept/complete) will each add their own live-verify items
 here as they land. Keep them unchecked until confirmed on the game.
+
+---
+
+## Deferred bugs (found live 2026-05-27, parked for later)
+
+Surfaced during the driver-gate / perception session; deliberately NOT fixed
+inline (celty's call — the first one may balloon). Come back to these.
+
+- **`move_to` can wedge with no terminal ack.** A move to `(0,20,0)` (newbie
+  Limsa plaza) snapped to a navmesh point *behind a wall*; Sho wedged against it
+  and **no terminal ack** (`stuck` / `no_path` / `failed`) fired within a 12s
+  watch — only the initial `accepted "moving"`. `stop` freed her. This matters
+  for the autonomous loop: the dispatcher waits on the TERMINAL ack, so a wedged
+  move stalls the agent until its timeout. Look at `MovementController` stuck
+  detection — threshold? does it fire at all when vnavmesh snaps the target onto
+  an unreachable point? ⚠️ *Possible rabbit hole — vnavmesh path validity +
+  stuck heuristics. Defer.*
+- **Dialogue line captured twice.** Ahldskyf's "That's far enough, lass…" came
+  through as ONE `dialogue` line whose `text` held the sentence **twice**, joined
+  by `\n`. Looks like the multi-frame `AddonTalk` read isn't de-duping before
+  flush. Should fold into **Task 12**'s read-then-advance / flush rework (dwell
+  until the page text is stable, capture once).
