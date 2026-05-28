@@ -24,6 +24,9 @@ export interface HttpMcpOptions {
   host?: string;
   /** HTTP path the MCP endpoint lives at. Default /mcp. */
   path?: string;
+  /** Optional observer fired for each tool call — see EgiMcpServerOptions.onToolCall.
+   *  Lets the hosting process mirror the agent's in-game actions to a console stream. */
+  onToolCall?: (info: { name: string; args: Record<string, unknown>; ack?: unknown }) => void;
 }
 
 export interface HttpMcpHandle {
@@ -37,7 +40,7 @@ export async function startHttpMcpServer(opts: HttpMcpOptions): Promise<HttpMcpH
   const host = opts.host ?? "127.0.0.1";
   const path = opts.path ?? "/mcp";
 
-  const { server } = createEgiMcpServer({ client: opts.client });
+  const { server } = createEgiMcpServer({ client: opts.client, onToolCall: opts.onToolCall });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
   await server.connect(transport);
 

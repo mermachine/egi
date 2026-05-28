@@ -21,6 +21,15 @@ export interface EgiMcpServerOptions {
   name?: string;
   version?: string;
   commandTimeoutMs?: number;
+  /**
+   * Optional observer fired for each tool call the agent makes. Lets a host
+   * (e.g. nightjar's daemon) surface in-game actions to a presence/console
+   * stream — the agent's actions are otherwise invisible to it, since they
+   * happen inside the agent harness's own tool loop. `ack` is the terminal
+   * command acknowledgement for action tools; absent for cache-served reads
+   * like `egi_look_around`. Never throws into the request path.
+   */
+  onToolCall?: (info: { name: string; args: Record<string, unknown>; ack?: unknown }) => void;
 }
 
 export interface EgiMcpServerHandle {
@@ -51,6 +60,7 @@ export function createEgiMcpServer(opts: EgiMcpServerOptions): EgiMcpServerHandl
 
     // Spatial perception, served locally from the cache — the spawn-blindness fix.
     if (name === LOOK_AROUND) {
+      notifyToolCall({ name, args });
       return { content: [{ type: "text" as const, text: perception.summary() }] };
     }
 
@@ -66,11 +76,22 @@ export function createEgiMcpServer(opts: EgiMcpServerOptions): EgiMcpServerHandl
     }
 
     const ack = await dispatcher.dispatch(draft);
+    notifyToolCall({ name, args, ack });
     return {
       content: [{ type: "text" as const, text: describeAck(ack) }],
       isError: ack.status === "rejected" || ack.status === "failed",
     };
   });
+
+  // Fire the observer without ever letting it disturb the request path.
+  function notifyToolCall(info: { name: string; args: Record<string, unknown>; ack?: unknown }): void {
+    if (!opts.onToolCall) return;
+    try {
+      opts.onToolCall(info);
+    } catch {
+      // an observer must not break the agent's action
+    }
+  }
 
   return { server, dispatcher, perception };
 }
