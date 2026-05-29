@@ -102,9 +102,16 @@ public sealed class Plugin : IDalamudPlugin
             var navmesh = new NavmeshIpc(this.pluginInterface, log);
             this.movement = new MovementController(navmesh, objectTable, condition, log);
 
+            // Dialogue UI write-side: menu_select (and, later in Task 5,
+            // confirmation-dialog buttons). Parallel to MovementController —
+            // small focused class so the addon-touching code lives in one place
+            // and CommandDispatcher stays a router. PerceptionPump owns the read
+            // side of the same UIs (SelectString → options on the wire).
+            var dialogue = new DialogueController(gameGui, log);
+
             // Drains the server's inbound command queue on the pump's framework
             // tick. Built between the two so the pump can call it.
-            var dispatcher = new CommandDispatcher(this.server, this.mode, this.driver, this.movement, log);
+            var dispatcher = new CommandDispatcher(this.server, this.mode, this.driver, this.movement, dialogue, log);
 
             this.perception = new PerceptionPump(
                 clientState, objectTable, dataManager, chatGui, gameGui, framework, condition, log, this.server,

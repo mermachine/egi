@@ -115,11 +115,127 @@ so egi isn't re-prompted while occupied.
 
 ---
 
-## Future tasks (append as built)
+## Task 2 — dialogue flush rework  *(BUILT 2026-05-27, awaiting live)*
 
-Tasks #2–#6 (auto-advance, dialogue flush rework, decision-point handoff,
-`menu_select`, quest accept/complete) will each add their own live-verify items
-here as they land. Keep them unchecked until confirmed on the game.
+Non-cutscene dialogue now flushes on AddonTalk's open→close lifecycle edge
+instead of a 1.5s quiet-gap debounce, and the chat-NPCDialogue path is gated
+to cutscenes only (AddonTalk is the source of truth for Talk windows).
+Together they should: (a) make one Talk window's full lifetime = one
+`dialogue` event, regardless of pacing; (b) eliminate the Ahldskyf
+"captured twice, joined by `\n`" bug by fixing the double-feed at root.
+
+- [ ] **One Talk window → one event.** Open a Talk window, click through 3+
+      pages by hand, close it. The agent receives exactly ONE `dialogue` event
+      whose `lines` carry all the pages concatenated (contiguous same-speaker
+      lines joined by `\n` per existing accumulator semantics).
+- [ ] **No double-capture.** Re-do the Ahldskyf-style interaction (any NPC
+      whose Talk text also hit NPCDialogue chat in the prior build). The
+      `dialogue.lines[].text` carries each sentence exactly ONCE.
+- [ ] **Cutscene path unchanged.** Trigger a cutscene; `cutscene` events still
+      stream chunks, falling-edge flush still ships the final chunk with
+      `more: false`. Token-cap chunking still works for long cutscenes.
+
+---
+
+## Task 3 — AddonTalk auto-advance (dwell + click)  *(BUILT 2026-05-27, awaiting live)*
+
+The plugin clicks Talk's "next page" via the ECommons recipe (3 synthetic
+events MouseDown → MouseClick → MouseUp via `Base->ReceiveEvent`, AtkEvent
+StateFlags=132) once the page text has been stable across ≥2 consecutive
+reads (typewriter done), with a 200ms per-key throttle. Gated on
+egi-driving + connected-agent + no-choice-addon-up. Multi-page
+conversations should surface as one `dialogue` event at scene end.
+
+- [ ] **Multi-page conversation captured.** An NPC with ≥2 pages of dialogue.
+      Plugin advances on its own; agent gets one `dialogue` event with all the
+      pages joined into the `lines` array. No text loss (the dwell prevents
+      clicking mid-typewriter).
+- [ ] **No clicks while human-driving.** Toggle to `driver=human` mid-Talk.
+      Auto-advance stops immediately; the human reads + clicks at their own
+      pace. Flip back to `driver=egi` and advance resumes from the current
+      page.
+- [ ] **No clicks with no agent connected.** Disconnect the agent (close the
+      tap). Talk page stays put — plugin doesn't fast-forward a real player's
+      dialogue.
+- [ ] **No clicks while a choice menu is up.** Get to a SelectString/SelectYesno
+      branch (see Tasks 4 & 6). The Talk auto-advance suspends; we wait on the
+      agent's `menu_select`.
+- [ ] **Throttle holds.** Walk through a long conversation; click rate stays
+      within bounds (no visual "flash through" — each page is readable).
+
+---
+
+## Task 4 — SelectString as decision point  *(BUILT 2026-05-27, awaiting live)*
+
+When AddonSelectString rises, the plugin flushes a `dialogue` event with
+`options` populated (one `DialogueOption` per entry, text from the addon's
+PopupMenu.EntryNames via `MemoryHelper.ReadSeStringNullTerminated`).
+Auto-advance is already suspended (Task 3's gate).
+
+- [ ] **Choice appears as a wake.** Trigger a SelectString (e.g. an NPC with
+      "What would you like to ask about?"). The agent gets ONE `dialogue`
+      event with `lines` carrying the preceding conversation AND `options`
+      carrying each branch label, in addon order, indexed from 0.
+- [ ] **Option text is clean.** Labels render as the on-screen text without
+      SeString control-byte residue or stray newlines.
+- [ ] **Bare-menu case.** A SelectString with no preceding Talk (e.g. zone
+      exit menu): the agent still gets a `dialogue` event — empty `lines`,
+      populated `options`. (Watch the consumer renders this gracefully.)
+
+---
+
+## Task 5 — `menu_select` executor  *(BUILT 2026-05-27, awaiting live)*
+
+The agent commits a choice via `{ "type": "menu_select", "index": N }`.
+Dispatch by which addon is visible: SelectString → `FireCallback(Int,
+close=true)`; SelectYesno → stored-AtkEvent replay on the chosen
+button (Yes/No/Wait); JournalAccept/JournalResult → component-button click
+on the addon's Accept/Decline/Complete buttons by id (44/45 and 37/38).
+Synchronous ack; the next page surfaces through perception, not the ack.
+
+- [ ] **SelectString round-trip.** With a SelectString open, send
+      `menu_select index=0`. Ack: `completed`. The NPC's response on the
+      chosen branch arrives as the next `dialogue` page (which then carries
+      forward into a fresh scene block).
+- [ ] **SelectString out-of-range.** Send `menu_select index=99` when the
+      menu has 3 options. Ack: `rejected code=invalid_argument` with a
+      detail naming the actual count.
+- [ ] **SelectYesno round-trip.** With a SelectYesno open (any Yes/No
+      confirmation), send `menu_select index=0` (Yes) — the dialog closes,
+      the game proceeds as if Yes were clicked. Repeat with `index=1` (No).
+- [ ] **`menu_select` with no menu open.** Ack: `rejected code=no_menu_open`.
+- [ ] **Driver gate.** With `driver=human`, send `menu_select`. Ack:
+      `rejected code=human_driving` (the menu_select is a write, suspended
+      while a human pilots).
+- [ ] **(Deferred to Task 13 producers)** JournalAccept / JournalResult: the
+      executor exists but the agent currently has no `dialogue` event for the
+      quest UIs (their producer is Task 13). Once that lands, the executor
+      verification batches here.
+
+---
+
+## Task 6 — SelectYesno producer (never auto-confirm)  *(BUILT 2026-05-27, awaiting live)*
+
+When AddonSelectYesno rises, the plugin flushes a `dialogue` event with the
+button labels as options (read from `AtkValues[1..3]` per ECommons,
+falling back to synthetic "Yes"/"No"/"Wait" if the read returns empty).
+Plugin NEVER auto-confirms — confirmation is always agent-initiated via
+`menu_select`. Also: the Talk auto-advance gate (Task 3) recognizes
+SelectYesno, JournalAccept, and JournalResult as choice/confirmation
+addons that suspend the click loop.
+
+- [ ] **Yes/No confirmation surfaces.** Any in-game Yes/No prompt — the
+      agent receives a `dialogue` event with `options` carrying two entries
+      whose `text` matches the on-screen button labels (or "Yes"/"No"
+      fallback).
+- [ ] **Three-button variant.** A prompt with a third button (game-rare;
+      reopen opportunistically). `options` has three entries; index 2 maps
+      to the third button.
+- [ ] **Auto-advance pauses on Yesno.** Get a SelectYesno to appear above a
+      Talk window. Plugin stops clicking Talk; waits for `menu_select`.
+- [ ] **Never auto-commits.** Stand on a SelectYesno for >30s with an idle
+      agent. Plugin never picks for it. Yes/No only ever flips via an
+      explicit `menu_select`.
 
 ---
 
@@ -137,8 +253,10 @@ inline (celty's call — the first one may balloon). Come back to these.
   detection — threshold? does it fire at all when vnavmesh snaps the target onto
   an unreachable point? ⚠️ *Possible rabbit hole — vnavmesh path validity +
   stuck heuristics. Defer.*
-- **Dialogue line captured twice.** Ahldskyf's "That's far enough, lass…" came
-  through as ONE `dialogue` line whose `text` held the sentence **twice**, joined
-  by `\n`. Looks like the multi-frame `AddonTalk` read isn't de-duping before
-  flush. Should fold into **Task 12**'s read-then-advance / flush rework (dwell
-  until the page text is stable, capture once).
+- **~~Dialogue line captured twice.~~** ~~Ahldskyf's "That's far enough, lass…"
+  came through as ONE `dialogue` line whose `text` held the sentence **twice**,
+  joined by `\n`.~~ **Fixed in Task 2 (2026-05-27)** — root cause was the
+  chat-NPCDialogue path AND the AddonTalk read both feeding the accumulator for
+  non-cutscene Talk windows. Gated the chat-NPCDialogue route to cutscene-only;
+  AddonTalk is now the sole source of truth for Talk windows. Confirm absent in
+  the Task 2 live pass.

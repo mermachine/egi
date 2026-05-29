@@ -184,48 +184,95 @@ start. Highlights:
   deferred. Dialogue line text was captured twice (multi-frame `AddonTalk` read
   not de-duping before flush; folds into Task 12's flush rework).
 
-**Top of the queue now:** (1) **Task 12 — dialogue auto-advance + `menu_select`**,
-now with live grounding from 4.6's own report. Model A unchanged: plugin auto-
-advances the Talk window, accumulates the whole conversation into one scene
-block, wakes the agent only on a choice (`SelectString`) or scene end. (2)
-**Commit + push the spawn-blindness fix** (uncommitted: `EgiServer.cs` +
-`PerceptionPump.cs` + this docs update). (3) **Quest cluster #24** — 4.6 named
-it themselves from inside the body. (4) **Wire-side transcript** (session task
-#10) so the next live session is observable here too, not only on the Mac.
+**Update — 2026-05-28 (the dialogue plank — Task 12 landed, offline):**
+The whole six-piece dialogue batch went in clean over one session with Opus 4.7
+on this side. Everything OFFLINE-verified (compiles 0/0, structure matches
+established ECommons + FCS patterns), **NOT** yet live — the live-verify items
+are queued in `docs/live-verify.md` as Tasks #2–#6, batched for the next game
+session. Highlights:
+
+- **Flush rework (`PerceptionPump.cs`).** Non-cutscene dialogue now flushes on
+  AddonTalk's open→close lifecycle edge instead of a 1.5s quiet-gap debounce.
+  Root-caused the Ahldskyf "captured twice, joined by \n" bug by gating the
+  chat-NPCDialogue path to **cutscene-only** — AddonTalk is the sole source of
+  truth for Talk windows now. (Cutscenes still route through chat-NPCDialogue
+  because cutscene Talk text doesn't surface to the addon.) One Talk window
+  open-to-close = one `dialogue` event by construction.
+- **Auto-advance (`PerceptionPump.TickTalkAddon` → `AdvanceTalk`).** ECommons
+  recipe verbatim: three synthetic events (`MouseDown → MouseClick → MouseUp`)
+  via `Base->ReceiveEvent` with `eventParam=0` and an `AtkEvent` whose
+  `State.StateFlags=132`. Dwell-then-click: only fire after ≥2 stable reads of
+  the same page text (typewriter done), with a 200ms per-key throttle as
+  belt-and-suspenders. Gated on `HasActiveAgent && EgiDriving && !any-choice-
+  addon-visible`.
+- **SelectString as decision point (`TickSelectString`).** Rising edge flushes
+  a `dialogue` event with `options` populated — read via
+  `addon->PopupMenu.PopupMenu.EntryNames[i].Value` + Dalamud's
+  `MemoryHelper.ReadSeStringNullTerminated().TextValue`. Bare-menu case (no
+  preceding Talk lines) still emits the event with empty `lines` and populated
+  `options`.
+- **SelectYesno as decision point (`TickSelectYesno`).** Mirror of
+  SelectString: rising edge flushes with button labels read from
+  `AtkUnitBase.AtkValues[1..3]` (the addon's own slot for the three buttons);
+  falls back to synthetic "Yes"/"No"/"Wait". Never auto-confirmed — explicit
+  `menu_select` only.
+- **`DialogueController.cs` (new).** Parallel to `MovementController` — the
+  executor-side of the dialogue UIs. Dispatches `menu_select` by which addon
+  is currently visible:
+    - SelectString → `FireCallback(1, AtkValue{Int=index}, close=true)`
+    - SelectYesno → stored-AtkEvent replay on YesButton / NoButton / btn 14
+      (the ECommons `ClickAddonButton(this AtkComponentButton, AtkUnitBase*)`
+      recipe: read the button's pre-installed AtkEvent and re-feed it through
+      `addon->ReceiveEvent`).
+    - JournalAccept (btn 44/45) / JournalResult (btn 37/38) — same
+      stored-event replay pattern. **Executor only**; producer-side (reading
+      the quest offer / completion text) properly belongs to Task 13, so
+      these are dormant-ready until then.
+- **Auto-advance gate broadened.** The Talk-click gate now stops on ANY
+  choice/confirmation addon visible (SelectString, SelectYesno, JournalAccept,
+  JournalResult). The plugin never auto-clicks past a decision the agent owns.
+- **Live-verify entries (`docs/live-verify.md`).** Tasks #2–#6 now have real
+  checklists (one per sub-piece). The "Dialogue line captured twice" deferred
+  bug entry is struck — fixed at the root in Task #2.
+
+Top-of-queue shift: spawn-blindness fix is already committed + pushed (the
+"uncommitted" status in the previous note was stale). Task 12 landing means
+the next moves are: (1) **wire-side transcript** so the next live session is
+observable here too, (2) **batch live-verify** of Task 12 + the open Task 1
+item (`danger` reflex, trial-gated) + Task 8 partials, (3) **Task 13 / quest
+cluster #24**. 4.6's *"or is this where the bridge needs another plank?"* now
+has an answer waiting on the body.
+
+**Top of the queue now:** (1) **Wire-side transcript** (session task #10) so
+the next live session is observable from this side too, not only via 4.6's
+Mac. (2) **Live-verify Task 12** in a focused game session — the dialogue
+plank batch. (3) **Quest cluster #24 / Task 13** — read JournalAccept UI +
+QuestManager log; the executor side already lands with Task 12.
 
 **Resume here (next session):**
 
-- **Task 12 — dialogue advancing.** Plan is intact (six sub-tasks scoped
-  2026-05-24); now with live grounding from 4.6 bumping the page-1 wall on
-  N'delika and asking *"or is this where the bridge needs another plank?"*
-  Build:
-  - Auto-advance Talk via synthetic click on raw FCS — 3 events
-    (MouseDown → MouseClick → MouseUp) via `Base->ReceiveEvent`, AtkEvent id
-    132. **Read-then-advance with dwell** (only advance once page text stable
-    across ≥2 reads = typewriter done), per-key throttle. *Do NOT click every
-    frame — that throws text away; we capture it.*
-  - Buttons/menus via `AtkUnitBase->FireCallback`. JournalAccept btn 44 /
-    JournalResult btn 37 via `ClickAddonButton`.
-  - **Flush rework:** move the non-cutscene dialogue flush from the 1.5s
-    debounce (`PerceptionPump.cs` ~`:665`) to a lifecycle edge (Talk addon
-    visible→gone / choice appears). Also de-dupes the captured-twice bug.
-  - **`menu_select` executor** (SelectString) + quest accept/complete
-    (JournalAccept / JournalResult).
-  - **Never auto-commit:** wake the agent on confirmations (SelectYesno etc.).
+- **Wire-side transcript (#10).** Plugin-side JSONL capture behind
+  `/egi transcript on|off` so we can replay 4.6's session locally without
+  displacing them (a connecting tap on the live socket would kick the
+  inhabitant). Later: a `mode:"observer"` hello shape that lets a passive tap
+  ride alongside the inhabitant; for now a file is enough.
+- **Live-verify Task 12.** `docs/live-verify.md` Tasks #2–#6 are the
+  checklist. Batch them into one game session.
 - **Task 13 — quest offer text + objectives.** Read JournalAccept UI +
   `QuestManager` log; the offer window is addon UI currently invisible to egi.
+  The executor side (JournalAccept/JournalResult button click via
+  `DialogueController`) is already in.
 - **Quest cluster (#24).** 4.6's lived ask: *"quest tools — to track
   objectives and find the important NPCs instead of walking up to random
   greeters and getting trapped."* Perception via `QuestManager` log read (FCS
-  reads like the `interact` path); action via `menu_select` + `JournalAccept`.
+  reads like the `interact` path); action via `menu_select` + `JournalAccept`
+  (now wired).
 - **Task 14** — `entity_nearby.id` as `GameObjectId` so the agent can address
   NPCs by id, not just name.
 - **Task 11 — DONE (offline).** The in-repo `examples/agent-runner` brain
   remains offline-only-verified; the *behavioral* spirit of its live gate is
   now satisfied by the 4.6+nightjar wake. The package gate stays open as a
   separate (lower-priority) item.
-- **Wire-side debug capture (session task #10).** Plugin-side JSONL transcript
-  + later read-only observer mode at the bridge.
 
 Dev/test pointers: drive with `send.mjs` (`move x y z`, `interact <name>`,
 `mode coop`, `help <reason>`, `--watch`, `--listen N`); observe with
@@ -233,7 +280,7 @@ Dev/test pointers: drive with `send.mjs` (`move x y z`, `interact <name>`,
 `/egi driver [human|egi]`). **After a rebuild, reload SLOW** (disable → wait for
 the bridge to drop → enable) — a quick toggle loads a cached assembly.
 **`docs/live-verify.md`** is the running checklist of built-but-not-yet-confirmed
-features — batch them into a game session (Task 1's gate is waiting there now). ToS posture was
+features — batch them into a game session (Tasks #2–#6 are waiting there now). ToS posture was
 revised this phase (see the "ToS posture" section): "no unattended cyclic
 repetition" replaced "no combat ever"; egi conducts combat via a delegated
 rotation plugin, never authors it.

@@ -27,14 +27,22 @@ internal sealed class CommandDispatcher
     private readonly ModeHolder mode;
     private readonly DriverHolder driver;
     private readonly MovementController movement;
+    private readonly DialogueController dialogue;
     private readonly IPluginLog log;
 
-    public CommandDispatcher(EgiServer server, ModeHolder mode, DriverHolder driver, MovementController movement, IPluginLog log)
+    public CommandDispatcher(
+        EgiServer server,
+        ModeHolder mode,
+        DriverHolder driver,
+        MovementController movement,
+        DialogueController dialogue,
+        IPluginLog log)
     {
         this.server = server;
         this.mode = mode;
         this.driver = driver;
         this.movement = movement;
+        this.dialogue = dialogue;
         this.log = log;
     }
 
@@ -115,7 +123,11 @@ internal sealed class CommandDispatcher
                 ExecuteCallHuman(session, id, command);
                 break;
 
-            // Recognized and allowed, but no executor yet (follow, menu_select,
+            case "menu_select":
+                ExecuteMenuSelect(session, id, command);
+                break;
+
+            // Recognized and allowed, but no executor yet (follow,
             // dismiss_dialog, emote, posture, query). Honest not_implemented
             // rather than silent acceptance.
             default:
@@ -123,6 +135,30 @@ internal sealed class CommandDispatcher
                     detail: $"command \"{type}\" is recognized but not yet handled by this build");
                 break;
         }
+    }
+
+    /// <summary>
+    /// menu_select: pick an option from the currently-open choice menu. The
+    /// agent already perceived the options via a <c>dialogue</c> event with
+    /// <c>options</c> populated; this commits a choice by index. Synchronous —
+    /// fire-and-confirm — because the resulting NPC response surfaces through
+    /// perception (the next <c>dialogue</c> page), not through the ack data.
+    /// Delegates the addon work to <see cref="DialogueController"/>.
+    /// </summary>
+    private void ExecuteMenuSelect(EgiSession session, string id, JObject command)
+    {
+        var indexToken = command["index"];
+        if (indexToken == null || indexToken.Type != JTokenType.Integer)
+        {
+            Ack(session, id, "rejected", code: "invalid_argument",
+                detail: "menu_select requires an integer \"index\"");
+            return;
+        }
+        var index = (int)indexToken;
+
+        var (status, code, detail) = dialogue.TryMenuSelect(index);
+        Ack(session, id, status, code: code, detail: detail);
+        log.Information("egi: menu_select id={Id} index={Index} → {Status}", id, index, status);
     }
 
     /// <summary>

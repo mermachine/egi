@@ -9,6 +9,7 @@ using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Game.Text;
+using Dalamud.Memory;
 using Dalamud.Plugin.Services;
 using Egi.Bridge;
 using FFXIVClientStructs.FFXIV.Client.UI;
@@ -97,17 +98,57 @@ internal sealed class PerceptionPump : IDisposable
     /// <summary>Soft per-chunk token budget for cutscenes (rough chars/4 estimate).</summary>
     private const int CutsceneChunkTokenCap = 500;
 
-    /// <summary>A quiet gap this long ends a dialogue scene / cutscene and flushes it.</summary>
-    private static readonly TimeSpan NarrativeFlushDelay = TimeSpan.FromSeconds(1.5);
-
     private readonly List<DialogueLine> narrativeBuffer = new(16);
     private bool narrativeIsCutscene;
     private int cutsceneChunkIndex;
-    private DateTime lastNarrativeLineAt = DateTime.MinValue;
     private bool wasInCutscene;
 
     /// <summary>Last Talk-addon line read, so each distinct line is fed once.</summary>
     private string lastTalkText = "";
+
+    /// <summary>Was AddonTalk visible last tick? Falling edge = Talk closed = flush
+    /// the buffered non-cutscene dialogue as one scene block. Replaces the older
+    /// quiet-gap debounce, which fragmented long conversations and (worse) let
+    /// the chat-NPCDialogue path double-capture lines the addon already read —
+    /// the Ahldskyf "captured twice, joined by \n" bug (live-verify.md
+    /// 2026-05-27).</summary>
+    private bool wasTalkVisible;
+
+    // --- AddonTalk auto-advance ----------------------------------------------
+    //
+    // Dwell-then-click: only advance once the page text has been STABLE across
+    // ≥N consecutive ticks (typewriter done). Clicking every frame would throw
+    // text away — the addon read is the only capture path, so a still-typing
+    // page must be allowed to settle. After clicking we also enforce a small
+    // per-key throttle so a fast-typewritten line can't spin the advance loop.
+
+    /// <summary>Stable-reads needed before auto-advance fires. At 60fps that's ≥1
+    /// frame of "same text twice in a row" — enough to mean the typewriter has
+    /// stopped writing characters.</summary>
+    private const int TalkStableReadsToAdvance = 2;
+
+    /// <summary>Belt-and-suspenders minimum gap between two auto-advance clicks.
+    /// The natural cycle (click → new page → typewriter → stable) already paces
+    /// itself; this only matters if a typewriter completes inside a single tick.</summary>
+    private static readonly TimeSpan TalkAdvanceCooldown = TimeSpan.FromMilliseconds(200);
+
+    private int talkStableReads;
+    private DateTime lastTalkAdvanceAt = DateTime.MinValue;
+
+    /// <summary>Was AddonSelectString visible last tick? Rising edge = a choice
+    /// just appeared = flush the buffered dialogue with the options attached.
+    /// The agent wakes on the choice; <c>menu_select</c> commits it.</summary>
+    private bool wasSelectStringVisible;
+
+    /// <summary>Was AddonSelectYesno visible last tick? Mirror of
+    /// <see cref="wasSelectStringVisible"/> for the Yes/No (and optional third
+    /// button) confirmation dialog. Never auto-confirmed — the agent gets the
+    /// choice surfaced and commits it via <c>menu_select</c>.</summary>
+    private bool wasSelectYesnoVisible;
+
+    /// <summary>Hard cap on the option list we ship — defends against a corrupt
+    /// EntryCount read or a future menu with absurdly many entries.</summary>
+    private const int MaxSelectStringEntries = 32;
 
     // --- danger: the "RUN AWAY" reflex (solo-mode only) ---
 
@@ -297,14 +338,18 @@ internal sealed class PerceptionPump : IDisposable
     private void OnChatMessage(IHandleableChatMessage message)
     {
         // NPC dialogue (the Talk window) is mirrored into the chat pipeline as
-        // the NPCDialogue kinds. Route it into the narrative accumulator rather
-        // than the chat channel: it becomes a `dialogue` scene block, or a
-        // `cutscene` chunk if a cutscene is playing. Hooking the Talk addon
-        // directly would be more precise and would also capture player-choice
-        // options, but needs FFXIVClientStructs; this chat-sourced path is the
-        // dependency-light v1. See Wire.DialogueEvent.
+        // the NPCDialogue kinds. Two possible sources for the same content:
+        // this chat event AND the direct AddonTalk read in TickTalkAddon.
+        // Empirically they BOTH fire for some Talk windows (Ahldskyf, 2026-05-27),
+        // which produced lines captured twice — joined by \n — when accumulated.
+        // Resolution: AddonTalk is the source of truth for non-cutscene dialogue
+        // (it's the only path that catches every Talk window AND will carry
+        // player-choice options once SelectString reading lands). The
+        // chat-NPCDialogue path is kept only for **cutscenes**, which don't
+        // reach AddonTalk (TickTalkAddon gates itself off via IsInCutscene).
         if (message.LogKind is XivChatType.NPCDialogue or XivChatType.NPCDialogueAnnouncements)
         {
+            if (!IsInCutscene()) return; // AddonTalk owns this; don't double-feed
             var npcName = message.OriginalSender.ExtractText();
             AccumulateNarrative(
                 speaker: string.IsNullOrWhiteSpace(npcName) ? null : npcName,
@@ -481,6 +526,8 @@ internal sealed class PerceptionPump : IDisposable
             TickLocationAndEntities();
             TickHp();
             TickTalkAddon();
+            TickSelectString();
+            TickSelectYesno();
             TickNarrative();
         }
         catch (Exception ex)
@@ -709,51 +756,46 @@ internal sealed class PerceptionPump : IDisposable
             narrativeBuffer.Add(new DialogueLine { Speaker = speaker, Text = text });
         }
 
-        lastNarrativeLineAt = DateTime.UtcNow;
-
         // Cutscenes can be enormous; flush a chunk once the buffer reaches the
-        // soft token budget and keep accumulating (More = true).
+        // soft token budget and keep accumulating (More = true). Non-cutscene
+        // dialogue isn't chunked — one Talk window = one scene block, flushed
+        // when the addon closes (TickTalkAddon).
         if (narrativeIsCutscene && EstimateTokens(narrativeBuffer) >= CutsceneChunkTokenCap)
             FlushNarrative(more: true);
     }
 
     /// <summary>
-    /// Framework-tick driver for the narrative buffer: flushes on the falling
-    /// edge of the cutscene flag (scene ended) or after a quiet gap (debounce).
+    /// Framework-tick driver for cutscene narrative flushing. Non-cutscene
+    /// dialogue is flushed by AddonTalk's lifecycle edge in <see cref="TickTalkAddon"/>
+    /// instead — one Talk window's open→close lifetime is exactly one scene block.
+    /// Here we only handle the cutscene-flag falling edge; the token cap inside
+    /// <see cref="AccumulateNarrative"/> handles mid-cutscene chunking.
     /// </summary>
     private void TickNarrative()
     {
         var inCutscene = IsInCutscene();
 
-        // Falling edge of the cutscene flag: ship whatever's buffered now as
-        // the final chunk rather than waiting on the debounce.
+        // Falling edge of the cutscene flag: ship whatever's buffered as the
+        // final chunk rather than fragmenting a slowly-clicked-through cutscene
+        // into a separate event per line (the Ryssfloh-monologue-in-4-pieces
+        // bug). Mid-cutscene chunking already happens in AccumulateNarrative
+        // once the token cap is hit.
         if (wasInCutscene && !inCutscene && narrativeIsCutscene && narrativeBuffer.Count > 0)
             FlushNarrative(more: false);
         wasInCutscene = inCutscene;
-
-        if (narrativeBuffer.Count == 0) return;
-
-        // Cutscenes are flushed by the falling edge above (or the token cap in
-        // AccumulateNarrative) — never by the debounce. That keeps a slowly
-        // clicked-through cutscene as ONE block instead of fragmenting into a
-        // separate event per line (the Ryssfloh-monologue-in-4-pieces bug).
-        if (narrativeIsCutscene) return;
-
-        if ((DateTime.UtcNow - lastNarrativeLineAt) < NarrativeFlushDelay) return;
-
-        // A quiet gap ends a (non-cutscene) dialogue scene.
-        FlushNarrative(more: false);
     }
 
-    private void FlushNarrative(bool more)
+    private void FlushNarrative(bool more, DialogueOption[]? options = null)
     {
-        if (narrativeBuffer.Count == 0) return;
-
         var lines = narrativeBuffer.ToArray();
         narrativeBuffer.Clear();
 
         if (narrativeIsCutscene)
         {
+            // Cutscenes don't carry options today — drop them silently if a
+            // caller passes any (degenerate; SelectString and cutscenes are
+            // mutually exclusive in practice).
+            if (lines.Length == 0) return;
             server.BroadcastEvent(new CutsceneEvent
             {
                 Lines = lines,
@@ -767,9 +809,12 @@ internal sealed class PerceptionPump : IDisposable
         }
         else
         {
-            // Dialogue scene block. Options stay null on the chat-sourced path
-            // (see Wire.DialogueEvent); Scene-name resolution is a later refinement.
-            server.BroadcastEvent(new DialogueEvent { Lines = lines });
+            // Dialogue scene block. Options present ⇒ the scene paused at a
+            // choice (SelectString visible); the agent wakes here and commits
+            // via menu_select. Options absent ⇒ scene ended (Talk closed).
+            // Empty-lines-AND-empty-options is a non-event; suppress it.
+            if (lines.Length == 0 && (options == null || options.Length == 0)) return;
+            server.BroadcastEvent(new DialogueEvent { Lines = lines, Options = options });
         }
     }
 
@@ -779,32 +824,286 @@ internal sealed class PerceptionPump : IDisposable
 
     /// <summary>
     /// Read the standalone Talk dialogue box (AddonTalk) and feed each new line
-    /// into the narrative accumulator. This is the addon-direct path: a
-    /// single-NPC Talk window does NOT reliably hit the NPCDialogue chat channel
-    /// (the one OnChatMessage reads), so without this an agent-opened
-    /// conversation is invisible. Cutscenes DO go through that channel, so we
-    /// skip the addon during them to avoid double-emitting. Field accesses
-    /// (AtkTextNode220 = speaker, AtkTextNode228 = body) per FFXIVClientStructs /
-    /// TextToTalk's reader.
+    /// into the narrative accumulator — the canonical source of non-cutscene
+    /// dialogue (the chat-NPCDialogue path is gated to cutscenes; see
+    /// <see cref="OnChatMessage"/>). Field accesses (AtkTextNode220 = speaker,
+    /// AtkTextNode228 = body) per FFXIVClientStructs / TextToTalk's reader.
+    ///
+    /// Also: tracks the addon's visibility edge to flush the scene block on
+    /// close (one Talk window = one <c>dialogue</c> event), and auto-advances
+    /// the page once its text settles, so a multi-page conversation surfaces as
+    /// ONE event at scene end rather than a wake per click — the turn-based-RPG
+    /// shape in events.md. Auto-advance is gated on egi-driving + a connected
+    /// agent + no choice menu open (Task 3+); otherwise the plugin only reads,
+    /// it never clicks.
     /// </summary>
     private unsafe void TickTalkAddon()
     {
-        if (IsInCutscene()) return;
+        if (IsInCutscene())
+        {
+            // Cutscenes route through chat-NPCDialogue, not the addon, and they
+            // can mask AddonTalk visibility transiently — don't fire a stale
+            // falling edge against the in-progress cutscene buffer.
+            lastTalkText = "";
+            wasTalkVisible = false;
+            talkStableReads = 0;
+            return;
+        }
 
         var addonPtr = gameGui.GetAddonByName("Talk", 1);
-        if (addonPtr.Address == nint.Zero) { lastTalkText = ""; return; }
+        var talkVisible = false;
 
-        var addon = (AddonTalk*)addonPtr.Address;
-        if (!addon->AtkUnitBase.IsVisible) { lastTalkText = ""; return; }
+        if (addonPtr.Address != nint.Zero)
+        {
+            var addon = (AddonTalk*)addonPtr.Address;
+            talkVisible = addon->AtkUnitBase.IsVisible;
 
-        var text = ReadTextNode(addon->AtkTextNode228);
-        if (string.IsNullOrEmpty(text)) return;
-        if (text == lastTalkText) return; // same line still on screen — feed once
-        lastTalkText = text;
+            if (talkVisible)
+            {
+                var text = ReadTextNode(addon->AtkTextNode228);
+                if (!string.IsNullOrEmpty(text))
+                {
+                    if (text != lastTalkText)
+                    {
+                        // New page (or first read of this scene). Capture once
+                        // and reset the dwell counter — the page may still be
+                        // typing, so we must NOT click on this tick.
+                        lastTalkText = text;
+                        talkStableReads = 1;
+                        var speaker = ReadTextNode(addon->AtkTextNode220);
+                        AccumulateNarrative(string.IsNullOrWhiteSpace(speaker) ? null : speaker, text);
+                    }
+                    else
+                    {
+                        // Same text as last tick. Once we've seen ≥N stable
+                        // reads, the typewriter is done and we can advance.
+                        // (Capping at the threshold avoids unbounded growth.)
+                        if (talkStableReads < TalkStableReadsToAdvance) talkStableReads++;
 
-        var speaker = ReadTextNode(addon->AtkTextNode220);
-        AccumulateNarrative(string.IsNullOrWhiteSpace(speaker) ? null : speaker, text);
+                        if (talkStableReads >= TalkStableReadsToAdvance && ShouldAutoAdvance())
+                        {
+                            AdvanceTalk(addon);
+                            lastTalkAdvanceAt = DateTime.UtcNow;
+                            // Don't reset talkStableReads here — the next page's
+                            // text-change will reset it. If the click was a
+                            // no-op (race with disconnect / human takeover),
+                            // the cooldown gate keeps us from spinning.
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lifecycle edge: Talk went visible→gone. Flush the buffered scene block
+        // (non-cutscene only — cutscene buffers are owned by TickNarrative's
+        // cutscene-flag edge). One window's open-to-close = one DialogueEvent.
+        if (wasTalkVisible && !talkVisible)
+        {
+            lastTalkText = "";
+            talkStableReads = 0;
+            if (narrativeBuffer.Count > 0 && !narrativeIsCutscene)
+                FlushNarrative(more: false);
+        }
+        wasTalkVisible = talkVisible;
     }
+
+    /// <summary>
+    /// Should auto-advance fire this tick? Four gates: a connected agent (don't
+    /// fast-forward a real player's dialogue with no inhabitant home); egi
+    /// driving (the human reads at their own pace when piloting); no
+    /// choice/confirm addon up (we wake the agent on those, never click past
+    /// them); and the per-key throttle has elapsed.
+    /// </summary>
+    private bool ShouldAutoAdvance()
+    {
+        if (!server.HasActiveAgent) return false;
+        if (!driver.EgiDriving) return false;
+        if ((DateTime.UtcNow - lastTalkAdvanceAt) < TalkAdvanceCooldown) return false;
+        if (IsChoiceAddonVisible()) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// Is ANY choice/confirmation addon up? The auto-advance loop suspends
+    /// itself for all of them so the agent decides the branch via
+    /// <c>menu_select</c>, never auto-confirmed. Order doesn't matter for the
+    /// gate — any visible one short-circuits. JournalAccept/JournalResult
+    /// (quest accept/complete) producers land in Task 13; gating on them now
+    /// keeps the auto-advance honest if a quest UI opens before then.
+    /// </summary>
+    private unsafe bool IsChoiceAddonVisible()
+    {
+        return IsAddonVisible("SelectString")
+            || IsAddonVisible("SelectYesno")
+            || IsAddonVisible("JournalAccept")
+            || IsAddonVisible("JournalResult");
+    }
+
+    private unsafe bool IsAddonVisible(string name)
+    {
+        var p = gameGui.GetAddonByName(name, 1);
+        if (p.Address == nint.Zero) return false;
+        return ((AtkUnitBase*)p.Address)->IsVisible;
+    }
+
+    /// <summary>
+    /// Fire a synthetic click on AddonTalk to advance to the next page. Matches
+    /// ECommons' AddonMaster.Talk.Click() recipe verbatim: three sequential
+    /// events (MouseDown → MouseClick → MouseUp) with eventParam=0, against an
+    /// AtkEvent whose Listener is the addon itself, Target is AtkStage's event
+    /// target, and State.StateFlags=132. The AtkEventData buffer is zeroed —
+    /// AddonTalk's click handler doesn't read mouse coordinates from it, only
+    /// the click trigger matters.
+    /// </summary>
+    private static unsafe void AdvanceTalk(AddonTalk* addon)
+    {
+        var evt = new AtkEvent
+        {
+            Listener = (AtkEventListener*)addon,
+            Target = (AtkEventTarget*)&AtkStage.Instance()->AtkEventTarget,
+            State = new AtkEventState { StateFlags = (AtkEventStateFlags)132 },
+        };
+        AtkEventData data = default;
+        addon->AtkUnitBase.ReceiveEvent(AtkEventType.MouseDown, 0, &evt, &data);
+        addon->AtkUnitBase.ReceiveEvent(AtkEventType.MouseClick, 0, &evt, &data);
+        addon->AtkUnitBase.ReceiveEvent(AtkEventType.MouseUp, 0, &evt, &data);
+    }
+
+    // --- SelectString (choice menu) ------------------------------------------
+
+    /// <summary>
+    /// Detect AddonSelectString's rising edge (a choice menu just appeared) and
+    /// flush the buffered dialogue with the options attached — one
+    /// <c>dialogue</c> event with <c>options</c> populated, the agent's wake
+    /// signal for "pick a branch." Auto-advance is already suspended while
+    /// SelectString is visible (see <see cref="ShouldAutoAdvance"/>), so we
+    /// will sit on this state until the agent commits via <c>menu_select</c>
+    /// (Task 4) or the human takes the wheel.
+    /// </summary>
+    private unsafe void TickSelectString()
+    {
+        var addonPtr = gameGui.GetAddonByName("SelectString", 1);
+        var visible = false;
+        AddonSelectString* addon = null;
+        if (addonPtr.Address != nint.Zero)
+        {
+            addon = (AddonSelectString*)addonPtr.Address;
+            visible = addon->AtkUnitBase.IsVisible;
+        }
+
+        // Rising edge: a choice just appeared. Flush buffered Talk lines (if
+        // any) WITH options — the agent sees the conversation up to this point
+        // PLUS the choices to pick from. If the buffer is empty (e.g. a bare
+        // zone-exit menu with no preceding NPC line), the event still ships
+        // with an empty Lines and the populated Options.
+        if (visible && !wasSelectStringVisible)
+        {
+            var options = ReadSelectStringOptions(addon);
+            if (options.Length > 0 && !narrativeIsCutscene)
+                FlushNarrative(more: false, options: options);
+        }
+        wasSelectStringVisible = visible;
+    }
+
+    /// <summary>
+    /// Read the option list from AddonSelectString. Source: the addon's
+    /// PopupMenu.EntryNames — null-terminated SeString-encoded byte buffers
+    /// (one per entry). Per ECommons' AddonMaster.SelectString.Entry, the
+    /// canonical decode is <c>MemoryHelper.ReadSeStringNullTerminated</c> +
+    /// <c>.TextValue</c>, which drops the control payloads and yields the
+    /// clean visible option label.
+    /// </summary>
+    private static unsafe DialogueOption[] ReadSelectStringOptions(AddonSelectString* addon)
+    {
+        if (addon == null) return Array.Empty<DialogueOption>();
+        var count = (int)addon->PopupMenu.PopupMenu.EntryCount;
+        if (count <= 0 || count > MaxSelectStringEntries) return Array.Empty<DialogueOption>();
+
+        var result = new DialogueOption[count];
+        for (var i = 0; i < count; i++)
+        {
+            var ptr = (nint)addon->PopupMenu.PopupMenu.EntryNames[i].Value;
+            var text = ptr == nint.Zero
+                ? ""
+                : MemoryHelper.ReadSeStringNullTerminated(ptr).TextValue;
+            result[i] = new DialogueOption { Index = i, Text = text };
+        }
+        return result;
+    }
+
+    // --- SelectYesno (confirmation dialog) -----------------------------------
+
+    /// <summary>
+    /// Detect AddonSelectYesno's rising edge — a Yes/No (or three-button)
+    /// confirmation just appeared. Flush the buffered dialogue with the button
+    /// labels as options. The agent wakes here and commits via
+    /// <c>menu_select</c>; the plugin NEVER auto-confirms. Mirror of
+    /// <see cref="TickSelectString"/>.
+    /// </summary>
+    private unsafe void TickSelectYesno()
+    {
+        var addonPtr = gameGui.GetAddonByName("SelectYesno", 1);
+        var visible = false;
+        AddonSelectYesno* addon = null;
+        if (addonPtr.Address != nint.Zero)
+        {
+            addon = (AddonSelectYesno*)addonPtr.Address;
+            visible = addon->AtkUnitBase.IsVisible;
+        }
+
+        if (visible && !wasSelectYesnoVisible)
+        {
+            var options = ReadSelectYesnoOptions(addon);
+            if (options.Length > 0 && !narrativeIsCutscene)
+                FlushNarrative(more: false, options: options);
+        }
+        wasSelectYesnoVisible = visible;
+    }
+
+    /// <summary>
+    /// Build the option list for a SelectYesno. The button labels live in
+    /// <c>AtkValues[1..3]</c> as SeString-encoded byte pointers (per ECommons'
+    /// AddonMaster.SelectYesno.ButtonsVisible); we read up to three. If a slot
+    /// isn't a String, the run ends — that's how the addon signals "only N
+    /// buttons present." Falls back to synthetic "Yes"/"No"/"Wait" labels if
+    /// reads come back empty.
+    /// </summary>
+    private static unsafe DialogueOption[] ReadSelectYesnoOptions(AddonSelectYesno* addon)
+    {
+        if (addon == null) return Array.Empty<DialogueOption>();
+
+        var result = new List<DialogueOption>(3);
+        for (var i = 1; i <= 3; i++)
+        {
+            var value = addon->AtkUnitBase.AtkValues[i];
+            if (value.Type != AtkValueType.String && value.Type != AtkValueType.ManagedString)
+                break;
+            var label = !value.String.HasValue
+                ? ""
+                : MemoryHelper.ReadSeStringNullTerminated((nint)value.String.Value).TextValue;
+            if (string.IsNullOrWhiteSpace(label))
+                label = FallbackYesnoLabel(i - 1);
+            result.Add(new DialogueOption { Index = i - 1, Text = label });
+        }
+
+        // If AtkValues didn't yield anything (e.g. a future addon variant), at
+        // least give the agent the standard two-button shape so the choice is
+        // actionable rather than empty.
+        if (result.Count == 0)
+        {
+            result.Add(new DialogueOption { Index = 0, Text = "Yes" });
+            result.Add(new DialogueOption { Index = 1, Text = "No" });
+        }
+        return result.ToArray();
+    }
+
+    private static string FallbackYesnoLabel(int index) => index switch
+    {
+        0 => "Yes",
+        1 => "No",
+        2 => "Wait",
+        _ => $"Option{index}",
+    };
 
     /// <summary>SeString control payload: START (0x02) … END (0x03). Strip non-greedily.</summary>
     private static readonly Regex SeStringPayload = new((char)0x02 + ".*?" + (char)0x03, RegexOptions.Singleline | RegexOptions.Compiled);
