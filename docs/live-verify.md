@@ -239,6 +239,41 @@ addons that suspend the click loop.
 
 ---
 
+## Task 9 — wire-side JSONL transcript  *(BUILT 2026-05-28, awaiting live)*
+
+Plugin-side transcript capture (session task #10): every inbound command
+and outbound event is appended to a JSONL file under the plugin's config
+dir whenever recording is on. Opt-in via `/egi transcript on`; each Start
+opens a fresh timestamped file. Two intercept points: `EgiServer`
+captures the hello (before the session exists); `EgiSession` captures
+everything thereafter on both loops. Hello's `secret` field is redacted.
+Solves the "watch a live session without displacing the inhabitant"
+problem (a connecting tap would kick the live inhabitant under the
+single-inhabitant rule).
+
+- [ ] **`/egi transcript on` opens a file.** Status echoes the absolute
+      path; file appears under `%AppData%/XIVLauncher/pluginConfig/Egi/transcripts/`
+      with a `transcript_started` marker line.
+- [ ] **`/egi transcript off` flushes + closes.** Status flips to `off`;
+      file's final line is `transcript_stopped`. Reopening creates a NEW
+      timestamped file, never appends.
+- [ ] **Round trip captured.** With transcript on, connect an agent and
+      send a few commands. The JSONL file contains: hello (with
+      `"secret":"***"` if a secret was set), welcome, every command, every
+      command_ack, plus the perception events (location, entity_nearby,
+      dialogue, …). Lines are valid JSON; `dir` is `"in"` or `"out"`; `t`
+      is monotonic.
+- [ ] **`/egi status` shows transcript state.** Reports `transcript: on
+      → path` or `transcript: off`.
+- [ ] **Plugin reload behaves.** Reload the plugin while a transcript is
+      open: the file closes cleanly (with the stop marker); the next
+      reload-or-Start opens a fresh file.
+- [ ] **Bridge survives a transcript I/O error.** Optional pull-out: make
+      the file read-only or unmount the disk mid-capture. The recorder
+      auto-stops and logs a warning; the bridge keeps running.
+
+---
+
 ## Deferred bugs (found live 2026-05-27, parked for later)
 
 Surfaced during the driver-gate / perception session; deliberately NOT fixed

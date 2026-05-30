@@ -40,6 +40,7 @@ public sealed class Plugin : IDalamudPlugin
     private ModeHolder? mode;
     private DriverHolder? driver;
     private MovementController? movement;
+    private TranscriptRecorder? transcript;
 
     public Plugin(
         IDalamudPluginInterface pluginInterface,
@@ -64,7 +65,7 @@ public sealed class Plugin : IDalamudPlugin
 
         this.commandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "egi bridge — \"/egi\" or \"/egi status\" to inspect the bridge.",
+            HelpMessage = "egi bridge — \"/egi status\", \"/egi driver [human|egi]\", \"/egi transcript [on|off]\".",
             ShowInHelp = true,
         });
 
@@ -89,12 +90,22 @@ public sealed class Plugin : IDalamudPlugin
             this.mode = new ModeHolder("solo");
             this.driver = new DriverHolder("egi");
 
+            // Plugin-side JSONL wire transcript — opt-in via /egi transcript on.
+            // Files land under the plugin's config dir, one file per Start.
+            // Owned by Plugin (longer-lived than the bridge); the server taps it
+            // for hello + welcome, and EgiSession for everything thereafter.
+            // See TranscriptRecorder for the "watch a live session without
+            // displacing the inhabitant" motivation.
+            this.transcript = new TranscriptRecorder(
+                pluginInterface.GetPluginConfigDirectory(), log);
+
             this.server = new EgiServer(
                 config,
                 log,
                 characterProvider: () => this.perception?.CharacterSnapshot ?? StubCharacter(),
                 mode: this.mode,
-                driver: this.driver);
+                driver: this.driver,
+                transcript: this.transcript);
 
             // Movement rides vnavmesh (a separate, optional plugin) via IPC;
             // NavmeshIpc degrades gracefully if it isn't installed. MovementController
@@ -136,9 +147,13 @@ public sealed class Plugin : IDalamudPlugin
         try
         {
             // Tear down the perception pump first so it stops feeding the
-            // bridge; then close the bridge bounded by its own grace timeout.
+            // bridge; then close the bridge bounded by its own grace timeout;
+            // last the transcript file (anything still in flight has been
+            // captured by then, and the file gets its "transcript_stopped"
+            // marker on the way out).
             this.perception?.Dispose();
             this.server?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
+            this.transcript?.Dispose();
         }
         catch (Exception ex)
         {
@@ -163,9 +178,12 @@ public sealed class Plugin : IDalamudPlugin
             case "driver":
                 HandleDriverCommand(parts.Length > 1 ? parts[1] : null);
                 break;
+            case "transcript":
+                HandleTranscriptCommand(parts.Length > 1 ? parts[1] : null);
+                break;
             default:
                 this.chatGui.Print(
-                    $"[egi] unknown subcommand \"{sub}\". Try \"/egi status\" or \"/egi driver [human|egi]\".");
+                    $"[egi] unknown subcommand \"{sub}\". Try \"/egi status\", \"/egi driver [human|egi]\", or \"/egi transcript [on|off]\".");
                 break;
         }
     }
@@ -219,6 +237,66 @@ public sealed class Plugin : IDalamudPlugin
         this.log.Information("egi: driver changed → {Driver}", target);
     }
 
+    /// <summary>
+    /// <c>/egi transcript</c> — show recording state; <c>on</c> / <c>off</c> flip
+    /// it. The recorder writes a fresh timestamped JSONL file under the plugin's
+    /// config dir each time it starts; the file always belongs to exactly one
+    /// capture window. Lets us "watch what's happening" during a live session
+    /// without a connecting tap (which would displace the inhabitant — see
+    /// <see cref="TranscriptRecorder"/>).
+    /// </summary>
+    private void HandleTranscriptCommand(string? arg)
+    {
+        if (this.transcript == null)
+        {
+            this.chatGui.PrintError($"[egi] bridge offline: {this.startupError ?? "unknown error"}.");
+            return;
+        }
+
+        switch (arg)
+        {
+            case null:
+            case "":
+            case "status":
+                PrintTranscriptStatus();
+                return;
+            case "on":
+                try
+                {
+                    var path = this.transcript.Start();
+                    this.chatGui.Print($"[egi] transcript ON → {path}");
+                }
+                catch (Exception ex)
+                {
+                    this.chatGui.PrintError($"[egi] transcript start failed: {ex.Message}");
+                    this.log.Error(ex, "egi: transcript start failed");
+                }
+                return;
+            case "off":
+                if (!this.transcript.IsActive)
+                {
+                    this.chatGui.Print("[egi] transcript already off.");
+                    return;
+                }
+                this.transcript.Stop();
+                this.chatGui.Print("[egi] transcript OFF (file flushed and closed).");
+                return;
+            default:
+                this.chatGui.Print(
+                    $"[egi] usage: \"/egi transcript\" (status) or \"/egi transcript on|off\".");
+                return;
+        }
+    }
+
+    private void PrintTranscriptStatus()
+    {
+        if (this.transcript == null) return;
+        if (this.transcript.IsActive)
+            this.chatGui.Print($"[egi] transcript: ON → {this.transcript.CurrentPath}");
+        else
+            this.chatGui.Print("[egi] transcript: off. \"/egi transcript on\" to start.");
+    }
+
     private void PrintStatus()
     {
         if (this.server == null)
@@ -253,6 +331,8 @@ public sealed class Plugin : IDalamudPlugin
             var wheel = this.driver.EgiDriving ? "egi (autonomous)" : "human (egi's actions suspended)";
             this.chatGui.Print($"[egi] mode: {this.mode.Current} | driver: {wheel}");
         }
+
+        PrintTranscriptStatus();
     }
 
     /// <summary>

@@ -31,6 +31,7 @@ internal sealed class EgiServer : IAsyncDisposable
     private readonly Func<Character> characterProvider;
     private readonly ModeHolder mode;
     private readonly DriverHolder driver;
+    private readonly TranscriptRecorder? transcript;
 
     private readonly ConcurrentDictionary<WebSocket, byte> pending = new();
     private readonly object activeLock = new();
@@ -100,13 +101,15 @@ internal sealed class EgiServer : IAsyncDisposable
         IPluginLog log,
         Func<Character> characterProvider,
         ModeHolder mode,
-        DriverHolder driver)
+        DriverHolder driver,
+        TranscriptRecorder? transcript = null)
     {
         this.config = config;
         this.log = log;
         this.characterProvider = characterProvider;
         this.mode = mode;
         this.driver = driver;
+        this.transcript = transcript;
     }
 
     /// <summary>
@@ -261,6 +264,11 @@ internal sealed class EgiServer : IAsyncDisposable
         }
 
         var text = Encoding.UTF8.GetString(assembled.GetBuffer(), 0, (int)assembled.Length);
+        // The hello is read here, BEFORE the EgiSession exists — so it never
+        // reaches the session's recv-loop transcript intercept. Tap it
+        // directly so the transcript shows the full conversation including
+        // its opening line (the recorder redacts the secret field for us).
+        transcript?.RecordIn(text);
 
         HelloCommand? hello;
         try
@@ -302,7 +310,7 @@ internal sealed class EgiServer : IAsyncDisposable
         lock (activeLock)
         {
             incumbent = active;
-            session = new EgiSession(ws, remote, OnInboundCommand, log, cts!.Token);
+            session = new EgiSession(ws, remote, OnInboundCommand, log, cts!.Token, transcript);
             active = session;
             // A new inhabitant has woken: bump the generation so the perception
             // pump re-introduces the world (location + entity_nearby) to them

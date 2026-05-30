@@ -44,6 +44,7 @@ internal sealed class EgiSession : IAsyncDisposable
     private readonly WebSocket socket;
     private readonly Action<EgiSession, JObject> onInbound;
     private readonly IPluginLog log;
+    private readonly TranscriptRecorder? transcript;
     private readonly Channel<object> outbound;
     private readonly CancellationTokenSource cts;
     private readonly Task sendLoop;
@@ -61,12 +62,14 @@ internal sealed class EgiSession : IAsyncDisposable
         string remoteEndpoint,
         Action<EgiSession, JObject> onInbound,
         IPluginLog log,
-        CancellationToken parentCt)
+        CancellationToken parentCt,
+        TranscriptRecorder? transcript = null)
     {
         this.socket = socket;
         this.RemoteEndpoint = remoteEndpoint;
         this.onInbound = onInbound;
         this.log = log;
+        this.transcript = transcript;
         this.outbound = Channel.CreateBounded<object>(new BoundedChannelOptions(OutboundCapacity)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
@@ -96,7 +99,9 @@ internal sealed class EgiSession : IAsyncDisposable
             await foreach (var evt in outbound.Reader.ReadAllAsync(ct))
             {
                 if (socket.State != WebSocketState.Open) break;
-                var bytes = Encoding.UTF8.GetBytes(Wire.Serialize(evt));
+                var json = Wire.Serialize(evt);
+                transcript?.RecordOut(json);
+                var bytes = Encoding.UTF8.GetBytes(json);
                 await socket.SendAsync(
                     new ArraySegment<byte>(bytes),
                     WebSocketMessageType.Text,
@@ -156,6 +161,7 @@ internal sealed class EgiSession : IAsyncDisposable
                 }
 
                 var text = Encoding.UTF8.GetString(assembled.GetBuffer(), 0, (int)assembled.Length);
+                transcript?.RecordIn(text);
                 JObject parsed;
                 try
                 {
