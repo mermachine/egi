@@ -90,14 +90,30 @@ public sealed class Plugin : IDalamudPlugin
             this.mode = new ModeHolder("solo");
             this.driver = new DriverHolder("egi");
 
-            // Plugin-side JSONL wire transcript — opt-in via /egi transcript on.
-            // Files land under the plugin's config dir, one file per Start.
-            // Owned by Plugin (longer-lived than the bridge); the server taps it
-            // for hello + welcome, and EgiSession for everything thereafter.
-            // See TranscriptRecorder for the "watch a live session without
-            // displacing the inhabitant" motivation.
+            // Plugin-side JSONL wire transcript — always-on by default. This
+            // isn't user-facing software, it's our debug instrument; the cost
+            // of "forgot to turn it on before something interesting happened"
+            // dwarfs the cost of "always have transcripts." Files land under
+            // the plugin's config dir, one file per Start (so each reload =
+            // new file, naturally segmented). Owned by Plugin (longer-lived
+            // than the bridge); server taps it for hello + welcome,
+            // EgiSession for everything thereafter. `/egi transcript off`
+            // still works for mid-session privacy / testing the auto-stop
+            // path. See TranscriptRecorder for the "watch a live session
+            // without displacing the inhabitant" motivation.
             this.transcript = new TranscriptRecorder(
                 pluginInterface.GetPluginConfigDirectory(), log);
+            try
+            {
+                this.transcript.Start();
+            }
+            catch (Exception ex)
+            {
+                // A failed transcript start (disk full, permission denied)
+                // must not break the bridge. Log + carry on; `/egi transcript
+                // on` can retry once the underlying issue is resolved.
+                log.Warning(ex, "egi: transcript auto-start failed; capture is off");
+            }
 
             this.server = new EgiServer(
                 config,
@@ -294,7 +310,7 @@ public sealed class Plugin : IDalamudPlugin
         if (this.transcript.IsActive)
             this.chatGui.Print($"[egi] transcript: ON → {this.transcript.CurrentPath}");
         else
-            this.chatGui.Print("[egi] transcript: off. \"/egi transcript on\" to start.");
+            this.chatGui.Print("[egi] transcript: off (auto-start failed or stopped). \"/egi transcript on\" to restart.");
     }
 
     private void PrintStatus()

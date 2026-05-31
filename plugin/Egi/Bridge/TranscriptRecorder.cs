@@ -16,10 +16,13 @@ namespace Egi.Bridge;
 /// shape; until then, a transcript file is the bridge to "watch what's
 /// happening" without interfering.
 ///
-/// Lifecycle: opt-in via <c>/egi transcript on</c>; reload-aware (closes on
-/// plugin Dispose). Each Start creates a fresh timestamped file under
-/// <c>{configDir}/transcripts/</c> — never appended-to across sessions, so a
-/// transcript file always belongs to exactly one capture window.
+/// Lifecycle: always-on by default — <see cref="Plugin"/> auto-starts a
+/// capture in its constructor so the very first hello after a plugin reload
+/// is captured; <c>/egi transcript off</c> stops mid-session if needed.
+/// Reload-aware (closes on plugin Dispose). Each Start creates a fresh
+/// timestamped file under <c>{configDir}/transcripts/</c> — never
+/// appended-to across sessions, so a transcript file always belongs to
+/// exactly one capture window.
 ///
 /// Threading: <see cref="RecordIn"/> / <see cref="RecordOut"/> are called
 /// from the session's send/recv threadpool loops, possibly concurrently;

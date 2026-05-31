@@ -27,6 +27,7 @@ internal sealed class NavmeshIpc
     private readonly ICallGateSubscriber<bool> simpleMoveInProgress;
     private readonly ICallGateSubscriber<bool> pathIsRunning;
     private readonly ICallGateSubscriber<object> pathStop;
+    private readonly ICallGateSubscriber<object> navPathfindCancelAll;
     private bool warned;
 
     public NavmeshIpc(IDalamudPluginInterface pi, IPluginLog log)
@@ -38,6 +39,7 @@ internal sealed class NavmeshIpc
         simpleMoveInProgress = pi.GetIpcSubscriber<bool>("vnavmesh.SimpleMove.PathfindInProgress");
         pathIsRunning = pi.GetIpcSubscriber<bool>("vnavmesh.Path.IsRunning");
         pathStop = pi.GetIpcSubscriber<object>("vnavmesh.Path.Stop");
+        navPathfindCancelAll = pi.GetIpcSubscriber<object>("vnavmesh.Nav.PathfindCancelAll");
     }
 
     /// <summary>Navmesh loaded and ready to path. False (caught) if vnavmesh is absent.</summary>
@@ -56,9 +58,24 @@ internal sealed class NavmeshIpc
         Try(() => simpleMoveInProgress.InvokeFunc(), false) ||
         Try(() => pathIsRunning.InvokeFunc(), false);
 
-    /// <summary>Halt any current movement. Safe to call when nothing is moving.</summary>
+    /// <summary>
+    /// Halt any current movement AND cancel any pending pathfind queries.
+    /// vnavmesh has two layers — <c>SimpleMove.PathfindAndMoveTo</c> (queries
+    /// a path, then drives Path) and <c>Path</c> (the follower that drives
+    /// the body along waypoints). <c>Path.Stop</c> alone leaves any in-flight
+    /// pathfind from SimpleMove to complete and re-issue a fresh path, which
+    /// is exactly the "I move her away from the wall and she walks right
+    /// back" bug we hit 2026-05-31. <c>Nav.PathfindCancelAll</c> drops the
+    /// pending queries so SimpleMove has nothing to re-issue with.
+    ///
+    /// Order matters slightly: cancel the queries first so a query that
+    /// completes between the two calls can't immediately kick a fresh Path.
+    /// Both are safe to call when nothing is moving (no-op).
+    /// </summary>
     public void Stop()
     {
+        try { navPathfindCancelAll.InvokeAction(); }
+        catch (Exception ex) { WarnOnce(ex); }
         try { pathStop.InvokeAction(); }
         catch (Exception ex) { WarnOnce(ex); }
     }

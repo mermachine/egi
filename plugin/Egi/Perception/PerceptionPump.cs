@@ -897,11 +897,21 @@ internal sealed class PerceptionPump : IDisposable
         // Lifecycle edge: Talk went visible→gone. Flush the buffered scene block
         // (non-cutscene only — cutscene buffers are owned by TickNarrative's
         // cutscene-flag edge). One window's open-to-close = one DialogueEvent.
+        //
+        // BUT: when a choice/confirmation addon (SelectString, SelectYesno,
+        // JournalAccept, JournalResult) opens on the SAME frame Talk closes —
+        // which is the game's normal "Talk window replaced by a choice popup"
+        // pattern — defer this flush. The choice's rising-edge tick that runs
+        // immediately after will flush the buffer WITH the prompt text and
+        // options together, so a "scene with intro then choice" surfaces as
+        // ONE dialogue event rather than splitting into intro-then-empty-
+        // options. Validated live 2026-05-31: Grehfarr "Welcome to Limsa...
+        // Take the Crow's Lift? Yes/No" used to flush as two events; now one.
         if (wasTalkVisible && !talkVisible)
         {
             lastTalkText = "";
             talkStableReads = 0;
-            if (narrativeBuffer.Count > 0 && !narrativeIsCutscene)
+            if (narrativeBuffer.Count > 0 && !narrativeIsCutscene && !IsChoiceAddonVisible())
                 FlushNarrative(more: false);
         }
         wasTalkVisible = talkVisible;
@@ -992,17 +1002,37 @@ internal sealed class PerceptionPump : IDisposable
         }
 
         // Rising edge: a choice just appeared. Flush buffered Talk lines (if
-        // any) WITH options — the agent sees the conversation up to this point
-        // PLUS the choices to pick from. If the buffer is empty (e.g. a bare
-        // zone-exit menu with no preceding NPC line), the event still ships
-        // with an empty Lines and the populated Options.
+        // any) WITH the SelectString's own header text + options — the agent
+        // sees the conversation up to this point PLUS the question being
+        // asked PLUS the choices to pick from. Without the header, an agent
+        // sees naked button labels and can't tell what they're choosing
+        // between. If the buffer is empty (e.g. a bare zone-exit menu), the
+        // event still ships with just the header + options.
         if (visible && !wasSelectStringVisible)
         {
             var options = ReadSelectStringOptions(addon);
+            var header = ReadSelectStringHeader(addon);
             if (options.Length > 0 && !narrativeIsCutscene)
+            {
+                if (!string.IsNullOrWhiteSpace(header))
+                    AccumulateNarrative(speaker: null, text: header);
                 FlushNarrative(more: false, options: options);
+            }
         }
         wasSelectStringVisible = visible;
+    }
+
+    /// <summary>
+    /// Read the SelectString's header text — the question above the option
+    /// list (e.g. "What would you like to ask about?"). Lives on the addon's
+    /// TextNodeId=2, per ECommons' AddonMaster.SelectString.Text. Returns ""
+    /// if the node is absent or the text is empty.
+    /// </summary>
+    private static unsafe string ReadSelectStringHeader(AddonSelectString* addon)
+    {
+        if (addon == null) return "";
+        var node = addon->AtkUnitBase.GetTextNodeById(2);
+        return ReadTextNode(node);
     }
 
     /// <summary>
@@ -1054,10 +1084,37 @@ internal sealed class PerceptionPump : IDisposable
         if (visible && !wasSelectYesnoVisible)
         {
             var options = ReadSelectYesnoOptions(addon);
+            var prompt = ReadSelectYesnoPrompt(addon);
             if (options.Length > 0 && !narrativeIsCutscene)
+            {
+                // Prepend the popup's own question to the buffer — without
+                // this the agent sees naked "Yes/No" with no idea what they're
+                // agreeing to. (The intro text in the Talk buffer alone isn't
+                // enough; SelectYesno's question lives in AtkValues[0], not in
+                // any prior Talk page.)
+                if (!string.IsNullOrWhiteSpace(prompt))
+                    AccumulateNarrative(speaker: null, text: prompt);
                 FlushNarrative(more: false, options: options);
+            }
         }
         wasSelectYesnoVisible = visible;
+    }
+
+    /// <summary>
+    /// Read SelectYesno's prompt text — the question shown above the buttons.
+    /// Lives in <c>AtkValues[0]</c> as a SeString-encoded byte buffer, per
+    /// ECommons' AddonMaster.SelectYesno.SeStringNullTerminated. The prompt
+    /// is what the agent NEEDS to answer the choice meaningfully; without it
+    /// the dialogue event carries only button labels.
+    /// </summary>
+    private static unsafe string ReadSelectYesnoPrompt(AddonSelectYesno* addon)
+    {
+        if (addon == null) return "";
+        var value = addon->AtkUnitBase.AtkValues[0];
+        if (value.Type != AtkValueType.String && value.Type != AtkValueType.ManagedString)
+            return "";
+        if (!value.String.HasValue) return "";
+        return MemoryHelper.ReadSeStringNullTerminated((nint)value.String.Value).TextValue;
     }
 
     /// <summary>

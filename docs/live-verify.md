@@ -115,7 +115,7 @@ so egi isn't re-prompted while occupied.
 
 ---
 
-## Task 2 — dialogue flush rework  *(BUILT 2026-05-27, awaiting live)*
+## Task 2 — dialogue flush rework  *(LIVE-VERIFIED 2026-05-31)*
 
 Non-cutscene dialogue now flushes on AddonTalk's open→close lifecycle edge
 instead of a 1.5s quiet-gap debounce, and the chat-NPCDialogue path is gated
@@ -124,20 +124,19 @@ Together they should: (a) make one Talk window's full lifetime = one
 `dialogue` event, regardless of pacing; (b) eliminate the Ahldskyf
 "captured twice, joined by `\n`" bug by fixing the double-feed at root.
 
-- [ ] **One Talk window → one event.** Open a Talk window, click through 3+
-      pages by hand, close it. The agent receives exactly ONE `dialogue` event
-      whose `lines` carry all the pages concatenated (contiguous same-speaker
-      lines joined by `\n` per existing accumulator semantics).
-- [ ] **No double-capture.** Re-do the Ahldskyf-style interaction (any NPC
-      whose Talk text also hit NPCDialogue chat in the prior build). The
-      `dialogue.lines[].text` carries each sentence exactly ONCE.
+- [x] **One Talk window → one event.** *Zanthael's full intro + outro
+      came through as ONE `dialogue` event with the two same-speaker pages
+      joined by `\n` in the accumulator. Plugin auto-advanced through both
+      pages in ~1 second, dialogue event fired right at scene end.*
+- [x] **No double-capture.** *Zero double-lines across the entire session
+      (Zanthael, N'delika, Grehfarr) — the chat-NPCDialogue gate held.*
 - [ ] **Cutscene path unchanged.** Trigger a cutscene; `cutscene` events still
       stream chunks, falling-edge flush still ships the final chunk with
       `more: false`. Token-cap chunking still works for long cutscenes.
 
 ---
 
-## Task 3 — AddonTalk auto-advance (dwell + click)  *(BUILT 2026-05-27, awaiting live)*
+## Task 3 — AddonTalk auto-advance (dwell + click)  *(LIVE-VERIFIED 2026-05-31, partial)*
 
 The plugin clicks Talk's "next page" via the ECommons recipe (3 synthetic
 events MouseDown → MouseClick → MouseUp via `Base->ReceiveEvent`, AtkEvent
@@ -146,22 +145,18 @@ reads (typewriter done), with a 200ms per-key throttle. Gated on
 egi-driving + connected-agent + no-choice-addon-up. Multi-page
 conversations should surface as one `dialogue` event at scene end.
 
-- [ ] **Multi-page conversation captured.** An NPC with ≥2 pages of dialogue.
-      Plugin advances on its own; agent gets one `dialogue` event with all the
-      pages joined into the `lines` array. No text loss (the dwell prevents
-      clicking mid-typewriter).
-- [ ] **No clicks while human-driving.** Toggle to `driver=human` mid-Talk.
-      Auto-advance stops immediately; the human reads + clicks at their own
-      pace. Flip back to `driver=egi` and advance resumes from the current
-      page.
-- [ ] **No clicks with no agent connected.** Disconnect the agent (close the
-      tap). Talk page stays put — plugin doesn't fast-forward a real player's
-      dialogue.
-- [ ] **No clicks while a choice menu is up.** Get to a SelectString/SelectYesno
-      branch (see Tasks 4 & 6). The Talk auto-advance suspends; we wait on the
-      agent's `menu_select`.
-- [ ] **Throttle holds.** Walk through a long conversation; click rate stays
-      within bounds (no visual "flash through" — each page is readable).
+- [x] **Multi-page conversation captured.** *Zanthael (2 pages, same
+      speaker), N'delika (2 pages of Mizzenmast intro), Grehfarr (single
+      welcome page) — all clicked through autonomously with no text loss,
+      flushed as one dialogue event at scene end.*
+- [ ] **No clicks while human-driving.** Not specifically retested this
+      session (verified 2026-05-27 at the driver-gate live pass).
+- [ ] **No clicks with no agent connected.** Not tested.
+- [x] **No clicks while a choice menu is up.** *Grehfarr's SelectYesno
+      sat there waiting for `menu_select` — the choice-addon gate held.
+      Plugin never auto-confirmed.*
+- [x] **Throttle holds.** *Every multi-page conversation cleared in ~1
+      second visible-on-screen pacing, no visual "flash through."*
 
 ---
 
@@ -184,7 +179,7 @@ Auto-advance is already suspended (Task 3's gate).
 
 ---
 
-## Task 5 — `menu_select` executor  *(BUILT 2026-05-27, awaiting live)*
+## Task 5 — `menu_select` executor  *(LIVE-VERIFIED 2026-05-31, partial)*
 
 The agent commits a choice via `{ "type": "menu_select", "index": N }`.
 Dispatch by which addon is visible: SelectString → `FireCallback(Int,
@@ -193,20 +188,18 @@ button (Yes/No/Wait); JournalAccept/JournalResult → component-button click
 on the addon's Accept/Decline/Complete buttons by id (44/45 and 37/38).
 Synchronous ack; the next page surfaces through perception, not the ack.
 
-- [ ] **SelectString round-trip.** With a SelectString open, send
-      `menu_select index=0`. Ack: `completed`. The NPC's response on the
-      chosen branch arrives as the next `dialogue` page (which then carries
-      forward into a fresh scene block).
-- [ ] **SelectString out-of-range.** Send `menu_select index=99` when the
-      menu has 3 options. Ack: `rejected code=invalid_argument` with a
-      detail naming the actual count.
-- [ ] **SelectYesno round-trip.** With a SelectYesno open (any Yes/No
-      confirmation), send `menu_select index=0` (Yes) — the dialog closes,
-      the game proceeds as if Yes were clicked. Repeat with `index=1` (No).
-- [ ] **`menu_select` with no menu open.** Ack: `rejected code=no_menu_open`.
-- [ ] **Driver gate.** With `driver=human`, send `menu_select`. Ack:
-      `rejected code=human_driving` (the menu_select is a write, suspended
-      while a human pilots).
+- [ ] **SelectString round-trip.** Untested this session — same code path
+      as the validated SelectYesno round-trip but using FireCallback
+      instead of stored-AtkEvent replay. Next opportunistic SelectString
+      NPC (vendor / aetheryte / quest-info menu) closes this item.
+- [ ] **SelectString out-of-range.** Untested.
+- [x] **SelectYesno round-trip.** *Grehfarr "Take the Crow's Lift? Yes/No"
+      → menu_select index=1 → ack completed "selected SelectYesno option
+      1" in 38ms → Grehfarr's follow-up line arrived as the next dialogue
+      event, scene closed cleanly with activity→free.*
+- [ ] **`menu_select` with no menu open.** Untested.
+- [ ] **Driver gate.** Not retested this session (verified 2026-05-27 at
+      the driver-gate live pass for `move_to`; same dispatcher gate).
 - [ ] **(Deferred to Task 13 producers)** JournalAccept / JournalResult: the
       executor exists but the agent currently has no `dialogue` event for the
       quest UIs (their producer is Task 13). Once that lands, the executor
@@ -214,60 +207,64 @@ Synchronous ack; the next page surfaces through perception, not the ack.
 
 ---
 
-## Task 6 — SelectYesno producer (never auto-confirm)  *(BUILT 2026-05-27, awaiting live)*
+## Task 6 — SelectYesno producer (never auto-confirm)  *(LIVE-VERIFIED 2026-05-31, partial)*
 
-When AddonSelectYesno rises, the plugin flushes a `dialogue` event with the
-button labels as options (read from `AtkValues[1..3]` per ECommons,
-falling back to synthetic "Yes"/"No"/"Wait" if the read returns empty).
-Plugin NEVER auto-confirms — confirmation is always agent-initiated via
+When AddonSelectYesno rises, the plugin flushes a `dialogue` event with
+the SelectYesno's own prompt text (read from `AtkValues[0]`, prepended as
+a null-speaker line) and the button labels as options (read from
+`AtkValues[1..3]`, with synthetic "Yes"/"No"/"Wait" fallback). Plugin
+NEVER auto-confirms — confirmation is always agent-initiated via
 `menu_select`. Also: the Talk auto-advance gate (Task 3) recognizes
 SelectYesno, JournalAccept, and JournalResult as choice/confirmation
 addons that suspend the click loop.
 
-- [ ] **Yes/No confirmation surfaces.** Any in-game Yes/No prompt — the
-      agent receives a `dialogue` event with `options` carrying two entries
-      whose `text` matches the on-screen button labels (or "Yes"/"No"
-      fallback).
-- [ ] **Three-button variant.** A prompt with a third button (game-rare;
-      reopen opportunistically). `options` has three entries; index 2 maps
-      to the third button.
-- [ ] **Auto-advance pauses on Yesno.** Get a SelectYesno to appear above a
-      Talk window. Plugin stops clicking Talk; waits for `menu_select`.
-- [ ] **Never auto-commits.** Stand on a SelectYesno for >30s with an idle
-      agent. Plugin never picks for it. Yes/No only ever flips via an
-      explicit `menu_select`.
+- [x] **Yes/No confirmation surfaces.** *Grehfarr's "Take the Crow's
+      Lift?" Yes/No popped as one `dialogue` event with Grehfarr's
+      preceding intro, the prompt text as a null-speaker line, and
+      `options: 0:Yes, 1:No` — full context for the agent in a single
+      scene block.*
+- [ ] **Three-button variant.** Not encountered (rare in level-1 Limsa);
+      reopen opportunistically.
+- [x] **Auto-advance pauses on Yesno.** *Sho sat on the Grehfarr choice
+      for ~2 minutes while we examined the dialogue events; plugin never
+      auto-confirmed. The auto-advance gate held.*
+- [x] **Never auto-commits.** *Same scenario — Sho on the Yesno, no
+      click happened until explicit `menu_select index=1` was sent. Only
+      then did the dialog close.*
 
 ---
 
-## Task 9 — wire-side JSONL transcript  *(BUILT 2026-05-28, awaiting live)*
+## Task 9 — wire-side JSONL transcript  *(LIVE-VERIFIED 2026-05-31)*
 
 Plugin-side transcript capture (session task #10): every inbound command
 and outbound event is appended to a JSONL file under the plugin's config
-dir whenever recording is on. Opt-in via `/egi transcript on`; each Start
-opens a fresh timestamped file. Two intercept points: `EgiServer`
-captures the hello (before the session exists); `EgiSession` captures
-everything thereafter on both loops. Hello's `secret` field is redacted.
-Solves the "watch a live session without displacing the inhabitant"
-problem (a connecting tap would kick the live inhabitant under the
-single-inhabitant rule).
+dir. **Always-on by default** since 2026-05-31 — plugin auto-starts a
+capture on load, so the very first hello after a reload lands in the
+file. `/egi transcript off` stops mid-session for privacy/testing. Two
+intercept points: `EgiServer` captures the hello (before the session
+exists); `EgiSession` captures everything thereafter on both loops.
+Hello's `secret` field is redacted. Solves the "watch a live session
+without displacing the inhabitant" problem (a connecting tap would kick
+the live inhabitant under the single-inhabitant rule).
 
-- [ ] **`/egi transcript on` opens a file.** Status echoes the absolute
-      path; file appears under `%AppData%/XIVLauncher/pluginConfig/Egi/transcripts/`
-      with a `transcript_started` marker line.
-- [ ] **`/egi transcript off` flushes + closes.** Status flips to `off`;
-      file's final line is `transcript_stopped`. Reopening creates a NEW
-      timestamped file, never appends.
-- [ ] **Round trip captured.** With transcript on, connect an agent and
-      send a few commands. The JSONL file contains: hello (with
-      `"secret":"***"` if a secret was set), welcome, every command, every
-      command_ack, plus the perception events (location, entity_nearby,
-      dialogue, …). Lines are valid JSON; `dir` is `"in"` or `"out"`; `t`
-      is monotonic.
-- [ ] **`/egi status` shows transcript state.** Reports `transcript: on
-      → path` or `transcript: off`.
-- [ ] **Plugin reload behaves.** Reload the plugin while a transcript is
-      open: the file closes cleanly (with the stop marker); the next
-      reload-or-Start opens a fresh file.
+- [x] **Auto-start on plugin load opens a file.** *Slow-reload during the
+      2026-05-31 session created a fresh `egi-{timestamp}.jsonl` with a
+      `transcript_started` marker — no `/egi transcript on` needed.*
+- [x] **`/egi transcript off` flushes + closes.** *Original 04-19-45Z
+      file got its `transcript_stopped` line on plugin Dispose during
+      the slow-reload, file closed cleanly. Next reload opened a NEW
+      file (04-24-56Z), never appended.*
+- [x] **Round trip captured.** *Every test this session — Zanthael,
+      N'delika, Grehfarr+menu_select — appears in the JSONL with hello
+      (`secret:"***"` redacted), welcome, command, every command_ack,
+      and all the perception events including the new dialogue events
+      with options. Lines validate as JSON; dir is "in"/"out"; t
+      monotonic.*
+- [x] **`/egi status` shows transcript state.** *Confirmed reading
+      `transcript: ON → <path>` after auto-start.*
+- [x] **Plugin reload behaves.** *Multiple reloads through the session
+      — each closes the old file cleanly with the stop marker, each
+      opens a fresh timestamped file.*
 - [ ] **Bridge survives a transcript I/O error.** Optional pull-out: make
       the file read-only or unmount the disk mid-capture. The recorder
       auto-stops and logs a warning; the bridge keeps running.
