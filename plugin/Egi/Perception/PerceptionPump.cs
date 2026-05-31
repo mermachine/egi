@@ -1493,6 +1493,15 @@ internal sealed class PerceptionPump : IDisposable
     /// Used by both <see cref="ReadToDoListText"/> (joined for the raw query
     /// response) and <see cref="ParseToDoListByQuest"/> (line-by-line for
     /// quest matching).
+    ///
+    /// Recursive descent: FFXIV HUD addons like <c>_ToDoList</c> nest text
+    /// inside per-entry component subtrees (one ComponentNode per tracked
+    /// quest, each with its own header + objective text nodes). A flat
+    /// top-level NodeList walk misses everything because the only direct
+    /// children are container components — first-pass live test on
+    /// 2026-05-31 returned <c>tracker:""</c> for exactly that reason. The
+    /// recursive walker descends into each ComponentNode's own UldManager
+    /// so the text inside is captured too.
     /// </summary>
     private unsafe List<string> ReadToDoListLines()
     {
@@ -1502,23 +1511,54 @@ internal sealed class PerceptionPump : IDisposable
         var addon = (AtkUnitBase*)addonPtr.Address;
         if (!addon->IsVisible) return result;
 
+        var pieces = new List<(uint id, string text)>(32);
         var nodes = addon->UldManager.NodeList;
-        if (nodes == null) return result;
         var count = (int)addon->UldManager.NodeListCount;
-
-        var pieces = new List<(uint id, string text)>(count);
         for (var i = 0; i < count; i++)
-        {
-            var node = nodes[i];
-            if (node == null || !node->IsVisible()) continue;
-            if (node->Type != NodeType.Text) continue;
-            var text = ReadTextNode((AtkTextNode*)node);
-            if (string.IsNullOrWhiteSpace(text) || text.Length < 3) continue;
-            pieces.Add((node->NodeId, text));
-        }
+            CollectVisibleTextNodes(nodes[i], pieces);
+
         pieces.Sort((a, b) => a.id.CompareTo(b.id));
         foreach (var p in pieces) result.Add(p.text);
         return result;
+    }
+
+    /// <summary>
+    /// Recursively collect every visible AtkTextNode under <paramref name="node"/>,
+    /// descending into ComponentNode children via their own UldManager (which
+    /// is how FFXIV's HUD addons nest per-entry subtrees). Filters out empty
+    /// or trivially-short text (≥3 chars). Robust against any addon's
+    /// internal structure — works for flat addons (JournalAccept) AND nested
+    /// ones (<c>_ToDoList</c>) without addon-specific tuning.
+    /// </summary>
+    private static unsafe void CollectVisibleTextNodes(AtkResNode* node, List<(uint id, string text)> pieces)
+    {
+        if (node == null) return;
+        if (!node->IsVisible()) return;
+
+        if (node->Type == NodeType.Text)
+        {
+            var text = ReadTextNode((AtkTextNode*)node);
+            if (!string.IsNullOrWhiteSpace(text) && text.Length >= 3)
+                pieces.Add((node->NodeId, text));
+            return; // text nodes don't have meaningful children for our purposes
+        }
+
+        // ComponentNode types are >= 1000 in FCS' enum. Their actual children
+        // (text, buttons, etc.) live in Component->UldManager.NodeList, NOT in
+        // the parent addon's NodeList — that's the nesting that hid the
+        // _ToDoList text on the first attempt.
+        if ((int)node->Type >= 1000)
+        {
+            var componentNode = (AtkComponentNode*)node;
+            var component = componentNode->Component;
+            if (component != null)
+            {
+                var childNodes = component->UldManager.NodeList;
+                var childCount = (int)component->UldManager.NodeListCount;
+                for (var i = 0; i < childCount; i++)
+                    CollectVisibleTextNodes(childNodes[i], pieces);
+            }
+        }
     }
 
     /// <summary>
