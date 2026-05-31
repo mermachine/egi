@@ -49,6 +49,7 @@ internal sealed class PerceptionPump : IDisposable
     private readonly ModeHolder mode;
     private readonly DriverHolder driver;
     private readonly CommandDispatcher dispatcher;
+    private readonly NavmeshIpc navmesh;
 
     private Character snapshot = PlaceholderCharacter;
     private string lastZoneName = "";
@@ -64,6 +65,20 @@ internal sealed class PerceptionPump : IDisposable
 
     private static readonly TimeSpan EntityNearbyCadence = TimeSpan.FromSeconds(3);
     private const float EntityNearbyMaxDistance = 50f;
+
+    /// <summary>Y-axis difference at which we skip the vnavmesh reachability
+    /// check (entity is clearly on the same floor, IPC would be wasted). Most
+    /// of an NPC's vertical variation comes from the model's bounding box and
+    /// minor ramps — anything within this window is "same level enough."</summary>
+    private const float SameFloorYDelta = 2f;
+
+    /// <summary>Search half-extents passed to vnavmesh's NearestPointReachable
+    /// query for entity reachability filtering. XZ half-extent stays small
+    /// (NPCs are points, not areas); Y half-extent is the floor-height budget
+    /// — a reachable navmesh point this far below the entity is "the floor
+    /// they're on," anything further is a different floor we can't reach.</summary>
+    private const float ReachabilityHalfExtentXZ = 2f;
+    private const float ReachabilityHalfExtentY = 5f;
 
     /// <summary>Cadence for hp_changed during combat, plus a delta gate to suppress noise.</summary>
     private static readonly TimeSpan HpEmitCadence = TimeSpan.FromSeconds(1);
@@ -219,7 +234,8 @@ internal sealed class PerceptionPump : IDisposable
         EgiServer server,
         ModeHolder mode,
         DriverHolder driver,
-        CommandDispatcher dispatcher)
+        CommandDispatcher dispatcher,
+        NavmeshIpc navmesh)
     {
         this.clientState = clientState;
         this.objectTable = objectTable;
@@ -233,6 +249,7 @@ internal sealed class PerceptionPump : IDisposable
         this.mode = mode;
         this.driver = driver;
         this.dispatcher = dispatcher;
+        this.navmesh = navmesh;
 
         // The initial snapshot / zone / combat reads touch game state
         // (LocalPlayer, Excel sheets, condition flags), which Dalamud only
@@ -653,18 +670,39 @@ internal sealed class PerceptionPump : IDisposable
             var distance = Vector3.Distance(playerPos, obj.Position);
             if (distance > EntityNearbyMaxDistance) continue;
 
+            // Reachability filter: drop entities on a different navmesh
+            // island from the player (typically: different floors with no
+            // walkable path between, like Baderon upstairs at the Drowning
+            // Wench when Sho is in Bulwark Hall). Without this the agent
+            // sees "Baderon at 20m" and tries to walk straight there — but
+            // the path doesn't exist without taking the Crow's Lift first,
+            // so the move wedges or fails. Cheap optimization: skip the
+            // navmesh IPC for entities on the player's own floor (|yDelta|
+            // small), since they're obviously same-island.
+            //
+            // Hostile entities are NOT filtered — the danger reflex relies
+            // on seeing them even when they're elevated/awkwardly placed.
+            var isHostile = IsHostile(obj);
+            if (!isHostile)
+            {
+                var yDelta = Math.Abs(obj.Position.Y - playerPos.Y);
+                if (yDelta > SameFloorYDelta &&
+                    !navmesh.IsReachable(obj.Position, ReachabilityHalfExtentXZ, ReachabilityHalfExtentY))
+                    continue;
+            }
+
             var entity = new NearbyEntity
             {
                 Id = obj.EntityId.ToString(),
                 Kind = kind,
                 Name = obj.Name.TextValue,
                 Level = obj is ICharacter ch ? ch.Level : 0,
-                Hostile = IsHostile(obj),
+                Hostile = isHostile,
                 Distance = distance,
             };
             collected.Add(entity);
 
-            if (entity.Hostile && distance <= HostileAttackRange &&
+            if (isHostile && distance <= HostileAttackRange &&
                 (nearestHostile is null || distance < nearestHostile.Distance))
             {
                 nearestHostile = entity;

@@ -148,7 +148,7 @@ public sealed class Plugin : IDalamudPlugin
 
             this.perception = new PerceptionPump(
                 clientState, objectTable, dataManager, chatGui, gameGui, framework, condition, log, this.server,
-                this.mode, this.driver, dispatcher);
+                this.mode, this.driver, dispatcher, navmesh);
             this.server.Start();
             this.chatGui.Print($"[egi] online — bridge listening on {server.BoundAddress} " +
                 $"(auth: {(server.AuthEnabled ? "enabled" : "disabled")}).");
