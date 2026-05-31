@@ -213,6 +213,22 @@ export const EGI_TOOLS: McpTool[] = [
       required: ["reason"],
     },
   },
+  {
+    name: "egi_query",
+    description:
+      "Ask the body a synchronous question whose answer the event stream doesn't already carry. Use sparingly — the world reaches you via events; query is for 'what's my current state?' moments (e.g. 'what quests am I working on?'). Today `what=\"quests\"` returns your active quest list (id, name, sequence).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        what: {
+          type: "string",
+          enum: ["quests"],
+          description: "Subject of the query. `quests` returns active quests.",
+        },
+      },
+      required: ["what"],
+    },
+  },
 ];
 
 /** True for the one synthetic tool that is served locally, not dispatched. */
@@ -252,6 +268,8 @@ export function toolToCommand(name: string, args: Record<string, unknown>): Comm
         reason: args.reason as "stuck" | "danger" | "scared" | "lonely" | "confused" | "wants_coop" | "other",
         message: args.message ? String(args.message) : null,
       };
+    case "egi_query":
+      return { type: "query", what: args.what as "quests" | "current_zone" | "nearby_npcs" | "inventory" | "equipped" | "currency" };
     default:
       return null;
   }

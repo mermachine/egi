@@ -137,8 +137,14 @@ public sealed class Plugin : IDalamudPlugin
             var dialogue = new DialogueController(gameGui, log);
 
             // Drains the server's inbound command queue on the pump's framework
-            // tick. Built between the two so the pump can call it.
-            var dispatcher = new CommandDispatcher(this.server, this.mode, this.driver, this.movement, dialogue, log);
+            // tick. Built between the two so the pump can call it. The
+            // queryProvider closure routes `query` commands to the perception
+            // pump (where the game-state reads live); keeping it as a closure
+            // means the dispatcher doesn't need to know what perception fields
+            // exist, and new query types are one switch arm to add.
+            var dispatcher = new CommandDispatcher(this.server, this.mode, this.driver, this.movement, dialogue,
+                queryProvider: HandleQuery,
+                log);
 
             this.perception = new PerceptionPump(
                 clientState, objectTable, dataManager, chatGui, gameGui, framework, condition, log, this.server,
@@ -364,4 +370,24 @@ public sealed class Plugin : IDalamudPlugin
         Job = "",
         Level = 0,
     };
+
+    /// <summary>
+    /// Routes `query what=...` commands to the appropriate perception read.
+    /// Returns (true, data, detail) on success or (false, null, optional
+    /// detail) when the `what` value isn't (yet) implemented. Runs on the
+    /// framework thread (the dispatcher's tick) — safe to call game-state
+    /// accessors directly. New query types add a switch arm; the rest of the
+    /// plumbing already exists.
+    /// </summary>
+    private (bool ok, object? data, string? detail) HandleQuery(string what)
+    {
+        if (this.perception == null) return (false, null, "perception not initialized");
+        return what switch
+        {
+            "quests" => (true, this.perception.QuerySnapshotActiveQuests(), "active quests"),
+            // TODO: "current_zone", "nearby_npcs", "inventory", "equipped",
+            // "currency" — wire as their producers come online.
+            _ => (false, null, null),
+        };
+    }
 }

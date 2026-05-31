@@ -146,9 +146,40 @@ internal sealed class PerceptionPump : IDisposable
     /// choice surfaced and commits it via <c>menu_select</c>.</summary>
     private bool wasSelectYesnoVisible;
 
+    /// <summary>Was AddonJournalAccept visible last tick? Rising edge = a
+    /// quest offer just appeared = flush a dialogue event with the offer body
+    /// + Accept/Decline options. The agent reads + decides via menu_select;
+    /// executor is already wired in DialogueController.</summary>
+    private bool wasJournalAcceptVisible;
+
+    /// <summary>Was AddonJournalResult visible last tick? Rising edge = a
+    /// quest completion window just appeared = flush a dialogue event with
+    /// the completion body + Complete/Decline options.</summary>
+    private bool wasJournalResultVisible;
+
     /// <summary>Hard cap on the option list we ship — defends against a corrupt
     /// EntryCount read or a future menu with absurdly many entries.</summary>
     private const int MaxSelectStringEntries = 32;
+
+    /// <summary>Minimum text-node length to include in JournalAccept/Result
+    /// body reads. Filters out button labels ("Accept" = 6 chars) and short
+    /// UI labels while keeping prose quest descriptions.</summary>
+    private const int JournalBodyMinTextLength = 10;
+
+    // --- quest tracking (Task 13) --------------------------------------------
+
+    /// <summary>How often the quest log is scanned for state changes.
+    /// QuestManager reads aren't free (touches many fields per quest) so we
+    /// don't poll every frame; once a second is plenty for narrative pacing.</summary>
+    private static readonly TimeSpan QuestScanCadence = TimeSpan.FromSeconds(1);
+
+    private DateTime lastQuestScanAt = DateTime.MinValue;
+    private int lastQuestScanGeneration = -1;
+
+    /// <summary>Last-seen active quest snapshot, keyed by questId. Value is the
+    /// quest's current sequence number — used to detect "progress" updates
+    /// (the sequence ticks up as objectives complete).</summary>
+    private readonly Dictionary<ushort, byte> lastActiveQuests = new(16);
 
     // --- danger: the "RUN AWAY" reflex (solo-mode only) ---
 
@@ -528,6 +559,9 @@ internal sealed class PerceptionPump : IDisposable
             TickTalkAddon();
             TickSelectString();
             TickSelectYesno();
+            TickJournalAccept();
+            TickJournalResult();
+            TickQuests();
             TickNarrative();
         }
         catch (Exception ex)
@@ -1161,6 +1195,253 @@ internal sealed class PerceptionPump : IDisposable
         2 => "Wait",
         _ => $"Option{index}",
     };
+
+    // --- JournalAccept (quest offer window) ----------------------------------
+
+    /// <summary>
+    /// Detect AddonJournalAccept's rising edge — a quest offer just appeared —
+    /// and flush a dialogue event with the offer body text + Accept/Decline
+    /// options. The agent reads the offer and decides via <c>menu_select</c>;
+    /// the executor for the button clicks already landed with Task 12. JournalAccept
+    /// proper has no specialized FCS struct (it's a generic AtkUnitBase with
+    /// buttons by id 44/45), so we read body text by walking the node tree —
+    /// robust against the addon's text layout changing across game updates.
+    /// </summary>
+    private unsafe void TickJournalAccept()
+    {
+        var addonPtr = gameGui.GetAddonByName("JournalAccept", 1);
+        var visible = false;
+        AtkUnitBase* addon = null;
+        if (addonPtr.Address != nint.Zero)
+        {
+            addon = (AtkUnitBase*)addonPtr.Address;
+            visible = addon->IsVisible;
+        }
+
+        if (visible && !wasJournalAcceptVisible && !narrativeIsCutscene)
+        {
+            var body = ReadJournalBodyText(addon);
+            if (!string.IsNullOrWhiteSpace(body))
+                AccumulateNarrative(speaker: null, text: "[Quest Offer]\n" + body);
+            FlushNarrative(more: false, options: new[]
+            {
+                new DialogueOption { Index = 0, Text = "Accept" },
+                new DialogueOption { Index = 1, Text = "Decline" },
+            });
+        }
+        wasJournalAcceptVisible = visible;
+    }
+
+    // --- JournalResult (quest completion window) -----------------------------
+
+    /// <summary>
+    /// Detect AddonJournalResult's rising edge — a quest completion popup just
+    /// appeared. Same shape as JournalAccept: read body text via node walk,
+    /// emit a dialogue event with Complete/Decline options. Reward picking
+    /// (when a quest forces a reward choice — multiple items to choose between)
+    /// surfaces in the body text via the node walk and is handled at the
+    /// agent's reasoning layer for now; structured reward parsing is a future
+    /// refinement.
+    /// </summary>
+    private unsafe void TickJournalResult()
+    {
+        var addonPtr = gameGui.GetAddonByName("JournalResult", 1);
+        var visible = false;
+        AtkUnitBase* addon = null;
+        if (addonPtr.Address != nint.Zero)
+        {
+            addon = (AtkUnitBase*)addonPtr.Address;
+            visible = addon->IsVisible;
+        }
+
+        if (visible && !wasJournalResultVisible && !narrativeIsCutscene)
+        {
+            var body = ReadJournalBodyText(addon);
+            if (!string.IsNullOrWhiteSpace(body))
+                AccumulateNarrative(speaker: null, text: "[Quest Complete]\n" + body);
+            FlushNarrative(more: false, options: new[]
+            {
+                new DialogueOption { Index = 0, Text = "Complete" },
+                new DialogueOption { Index = 1, Text = "Decline" },
+            });
+        }
+        wasJournalResultVisible = visible;
+    }
+
+    /// <summary>
+    /// Walk the addon's full node tree and collect every visible text node
+    /// carrying substantive text (≥ <see cref="JournalBodyMinTextLength"/>
+    /// chars). Filters out short labels (button text "Accept", count badges,
+    /// "Lv. N", etc.) while keeping the prose body. Sorted by NodeId so
+    /// adjacent UI elements stay in order in the output. Joined by blank
+    /// lines so the agent can read the structure even if the exact layout
+    /// shifts. Robust against FCS field renames or addon revisions —
+    /// hard-coded TextNodeIds would silently break on game updates.
+    /// </summary>
+    private static unsafe string ReadJournalBodyText(AtkUnitBase* addon)
+    {
+        if (addon == null) return "";
+        var nodes = addon->UldManager.NodeList;
+        if (nodes == null) return "";
+        var count = (int)addon->UldManager.NodeListCount;
+
+        var pieces = new List<(uint id, string text)>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var node = nodes[i];
+            if (node == null) continue;
+            if (!node->IsVisible()) continue;
+            if (node->Type != NodeType.Text) continue;
+            var text = ReadTextNode((AtkTextNode*)node);
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            if (text.Length < JournalBodyMinTextLength) continue;
+            pieces.Add((node->NodeId, text));
+        }
+        if (pieces.Count == 0) return "";
+        pieces.Sort((a, b) => a.id.CompareTo(b.id));
+
+        var sb = new System.Text.StringBuilder();
+        foreach (var p in pieces)
+        {
+            if (sb.Length > 0) sb.Append("\n\n");
+            sb.Append(p.text);
+        }
+        return sb.ToString();
+    }
+
+    // --- Quest tracking ------------------------------------------------------
+
+    /// <summary>
+    /// Throttled diff scan of QuestManager.NormalQuests. Emits quest_update
+    /// events on:
+    /// <list type="bullet">
+    /// <item>accepted — a questId that wasn't in last snapshot appears</item>
+    /// <item>progress — a known questId's sequence number ticks up</item>
+    /// <item>completed — a known questId disappears from NormalQuests AND
+    ///   QuestManager.IsQuestComplete returns true for it</item>
+    /// <item>abandoned — disappears without being marked complete</item>
+    /// </list>
+    /// On new-inhabitant generation change, re-emits an "accepted" beat for
+    /// every active quest so the freshly-woken agent has the world's quest
+    /// state in their stream (mirrors the location/entity_nearby spawn-
+    /// blindness fix).
+    /// </summary>
+    private unsafe void TickQuests()
+    {
+        var generation = server.ConnectionGeneration;
+        var reintroduce = generation != lastQuestScanGeneration;
+
+        var now = DateTime.UtcNow;
+        if (!reintroduce && (now - lastQuestScanAt) < QuestScanCadence) return;
+        lastQuestScanAt = now;
+
+        var mgr = FFXIVClientStructs.FFXIV.Client.Game.QuestManager.Instance();
+        if (mgr == null) return;
+
+        // Build the current snapshot. NormalQuests is a fixed-size span (30
+        // slots in modern game state); empty slots have QuestId == 0.
+        var current = new Dictionary<ushort, byte>(16);
+        foreach (ref readonly var work in mgr->NormalQuests)
+        {
+            if (work.QuestId == 0) continue;
+            current[work.QuestId] = work.Sequence;
+        }
+
+        if (reintroduce)
+        {
+            // New inhabitant: re-introduce every active quest as a fresh
+            // "accepted" beat. Reset the diff snapshot so we DON'T also
+            // fire spurious "abandoned" events from the previous inhabitant's
+            // cache being wiped here.
+            lastActiveQuests.Clear();
+            lastQuestScanGeneration = generation;
+            foreach (var (questId, sequence) in current)
+                EmitQuestUpdate(questId, sequence, "accepted");
+            foreach (var (questId, sequence) in current)
+                lastActiveQuests[questId] = sequence;
+            return;
+        }
+
+        // New + progress
+        foreach (var (questId, sequence) in current)
+        {
+            if (!lastActiveQuests.TryGetValue(questId, out var lastSeq))
+                EmitQuestUpdate(questId, sequence, "accepted");
+            else if (sequence != lastSeq)
+                EmitQuestUpdate(questId, sequence, "progress");
+        }
+
+        // Completed or abandoned
+        foreach (var (questId, _) in lastActiveQuests)
+        {
+            if (current.ContainsKey(questId)) continue;
+            var state = FFXIVClientStructs.FFXIV.Client.Game.QuestManager.IsQuestComplete(questId)
+                ? "completed"
+                : "abandoned";
+            EmitQuestUpdate(questId, 0, state);
+        }
+
+        lastActiveQuests.Clear();
+        foreach (var (k, v) in current) lastActiveQuests[k] = v;
+    }
+
+    private void EmitQuestUpdate(ushort questId, byte sequence, string state)
+    {
+        var name = ResolveQuestName(questId);
+        server.BroadcastEvent(new QuestUpdateEvent
+        {
+            QuestId = questId,
+            QuestName = name,
+            State = state,
+            Objective = null, // objective text resolution is a follow-up
+        });
+        log.Information("egi: quest_update questId={Id} name=\"{Name}\" state={State} seq={Seq}",
+            questId, name, state, sequence);
+    }
+
+    /// <summary>
+    /// Resolve a questId to its display name via the Lumina Quest sheet.
+    /// Falls back to "Quest#N" if the row is missing or the name is empty.
+    /// </summary>
+    private string ResolveQuestName(ushort questId)
+    {
+        var sheet = dataManager.GetExcelSheet<LSheets.Quest>();
+        if (sheet == null) return $"Quest#{questId}";
+        // Quest sheet uses RowId = (questId | 0x10000). Mask both ways so
+        // either form resolves cleanly across game-internal-id conventions.
+        if (sheet.TryGetRow((uint)questId | 0x10000u, out var row) ||
+            sheet.TryGetRow(questId, out row))
+        {
+            var name = row.Name.ExtractText();
+            return string.IsNullOrWhiteSpace(name) ? $"Quest#{questId}" : name;
+        }
+        return $"Quest#{questId}";
+    }
+
+    /// <summary>
+    /// Snapshot of currently-accepted quests, for the <c>query what=quests</c>
+    /// handler. Each entry is the live state: questId + resolved name +
+    /// current sequence. Empty if no quests are accepted. Safe to call from
+    /// the framework thread; reads QuestManager directly.
+    /// </summary>
+    public unsafe object QuerySnapshotActiveQuests()
+    {
+        var mgr = FFXIVClientStructs.FFXIV.Client.Game.QuestManager.Instance();
+        if (mgr == null) return new { quests = Array.Empty<object>() };
+
+        var list = new List<object>(16);
+        foreach (ref readonly var work in mgr->NormalQuests)
+        {
+            if (work.QuestId == 0) continue;
+            list.Add(new
+            {
+                id = (uint)work.QuestId,
+                name = ResolveQuestName(work.QuestId),
+                sequence = (int)work.Sequence,
+            });
+        }
+        return new { quests = list };
+    }
 
     /// <summary>SeString control payload: START (0x02) … END (0x03). Strip non-greedily.</summary>
     private static readonly Regex SeStringPayload = new((char)0x02 + ".*?" + (char)0x03, RegexOptions.Singleline | RegexOptions.Compiled);

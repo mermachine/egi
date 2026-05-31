@@ -28,6 +28,7 @@ internal sealed class CommandDispatcher
     private readonly DriverHolder driver;
     private readonly MovementController movement;
     private readonly DialogueController dialogue;
+    private readonly Func<string, (bool ok, object? data, string? detail)> queryProvider;
     private readonly IPluginLog log;
 
     public CommandDispatcher(
@@ -36,6 +37,7 @@ internal sealed class CommandDispatcher
         DriverHolder driver,
         MovementController movement,
         DialogueController dialogue,
+        Func<string, (bool ok, object? data, string? detail)> queryProvider,
         IPluginLog log)
     {
         this.server = server;
@@ -43,6 +45,7 @@ internal sealed class CommandDispatcher
         this.driver = driver;
         this.movement = movement;
         this.dialogue = dialogue;
+        this.queryProvider = queryProvider;
         this.log = log;
     }
 
@@ -127,9 +130,13 @@ internal sealed class CommandDispatcher
                 ExecuteMenuSelect(session, id, command);
                 break;
 
+            case "query":
+                ExecuteQuery(session, id, command);
+                break;
+
             // Recognized and allowed, but no executor yet (follow,
-            // dismiss_dialog, emote, posture, query). Honest not_implemented
-            // rather than silent acceptance.
+            // dismiss_dialog, emote, posture). Honest not_implemented rather
+            // than silent acceptance.
             default:
                 Ack(session, id, "rejected", code: "not_implemented",
                     detail: $"command \"{type}\" is recognized but not yet handled by this build");
@@ -159,6 +166,35 @@ internal sealed class CommandDispatcher
         var (status, code, detail) = dialogue.TryMenuSelect(index);
         Ack(session, id, status, code: code, detail: detail);
         log.Information("egi: menu_select id={Id} index={Index} → {Status}", id, index, status);
+    }
+
+    /// <summary>
+    /// query: pull-shaped information request. The agent already gets most
+    /// of the world via push events, but `query` is the "answer right now"
+    /// path for state that doesn't have its own event (e.g. the active quest
+    /// list). Dispatches to the provider closure that Plugin wires at
+    /// startup — keeps this class agnostic of the perception layer.
+    /// </summary>
+    private void ExecuteQuery(EgiSession session, string id, JObject command)
+    {
+        var what = (string?)command["what"] ?? "";
+        if (string.IsNullOrEmpty(what))
+        {
+            Ack(session, id, "rejected", code: "invalid_argument",
+                detail: "query requires a \"what\" field");
+            return;
+        }
+        var (ok, data, detail) = queryProvider(what);
+        if (ok)
+        {
+            Ack(session, id, "completed", detail: detail ?? what, data: data);
+            log.Information("egi: query what={What} → completed", what);
+        }
+        else
+        {
+            Ack(session, id, "rejected", code: "not_implemented",
+                detail: detail ?? $"query \"{what}\" is not implemented");
+        }
     }
 
     /// <summary>

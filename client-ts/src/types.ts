@@ -355,7 +355,9 @@ export interface PostureCommand extends BaseCommand {
 
 export interface QueryCommand extends BaseCommand {
   type: "query";
-  what: "current_zone" | "nearby_npcs" | "inventory" | "equipped" | "currency";
+  /** `quests` is the only implemented value today (returns active quests via
+   * command_ack.data). The others are reserved for upcoming producers. */
+  what: "current_zone" | "nearby_npcs" | "inventory" | "equipped" | "currency" | "quests";
 }
 
 export interface RequestModeCommand extends BaseCommand {
