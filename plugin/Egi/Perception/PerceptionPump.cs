@@ -181,6 +181,14 @@ internal sealed class PerceptionPump : IDisposable
     /// (the sequence ticks up as objectives complete).</summary>
     private readonly Dictionary<ushort, byte> lastActiveQuests = new(16);
 
+    /// <summary>Last-seen objective text per active quest, parsed from the
+    /// <c>_ToDoList</c> addon. When this changes for a known questId we emit
+    /// a fresh <c>quest_update progress</c> so the agent's stream carries the
+    /// new objective — they don't have to ask. The sequence number tracks the
+    /// game's mechanical step; the objective text tracks the player-facing
+    /// "what to do next" line, and the two don't always change together.</summary>
+    private readonly Dictionary<ushort, string> lastObjectives = new(16);
+
     // --- danger: the "RUN AWAY" reflex (solo-mode only) ---
 
     /// <summary>A hostile this close (or closer) while solo trips a danger alert.</summary>
@@ -1341,34 +1349,64 @@ internal sealed class PerceptionPump : IDisposable
         // Build the current snapshot. NormalQuests is a fixed-size span (30
         // slots in modern game state); empty slots have QuestId == 0.
         var current = new Dictionary<ushort, byte>(16);
+        var nameToId = new Dictionary<string, ushort>(16, StringComparer.Ordinal);
         foreach (ref readonly var work in mgr->NormalQuests)
         {
             if (work.QuestId == 0) continue;
             current[work.QuestId] = work.Sequence;
+            nameToId[ResolveQuestName(work.QuestId)] = work.QuestId;
         }
+
+        // Read the on-screen quest tracker and map its lines to quest ids by
+        // matching against active quest names (which appear as headers in the
+        // tracker). The tracker also drives a "progress" emit when its text
+        // for a known quest changes — the agent gets the new objective
+        // without having to query.
+        var objectives = ParseToDoListByQuest(nameToId);
 
         if (reintroduce)
         {
             // New inhabitant: re-introduce every active quest as a fresh
-            // "accepted" beat. Reset the diff snapshot so we DON'T also
-            // fire spurious "abandoned" events from the previous inhabitant's
-            // cache being wiped here.
+            // "accepted" beat WITH its current objective text. Reset the diff
+            // snapshot so we DON'T also fire spurious "abandoned" events from
+            // the previous inhabitant's cache being wiped here.
             lastActiveQuests.Clear();
+            lastObjectives.Clear();
             lastQuestScanGeneration = generation;
             foreach (var (questId, sequence) in current)
-                EmitQuestUpdate(questId, sequence, "accepted");
+            {
+                objectives.TryGetValue(questId, out var obj);
+                EmitQuestUpdate(questId, sequence, "accepted", obj);
+            }
             foreach (var (questId, sequence) in current)
                 lastActiveQuests[questId] = sequence;
+            foreach (var (questId, obj) in objectives)
+                lastObjectives[questId] = obj;
             return;
         }
 
-        // New + progress
+        // New + progress (by sequence OR by objective text change)
         foreach (var (questId, sequence) in current)
         {
+            objectives.TryGetValue(questId, out var obj);
             if (!lastActiveQuests.TryGetValue(questId, out var lastSeq))
-                EmitQuestUpdate(questId, sequence, "accepted");
+            {
+                EmitQuestUpdate(questId, sequence, "accepted", obj);
+            }
             else if (sequence != lastSeq)
-                EmitQuestUpdate(questId, sequence, "progress");
+            {
+                EmitQuestUpdate(questId, sequence, "progress", obj);
+            }
+            else if (!string.IsNullOrEmpty(obj))
+            {
+                // Sequence unchanged but the tracker text for this quest may
+                // have updated mid-step (e.g. an objective tick-mark or a
+                // sub-task swap). Only fire when the text actually differs to
+                // avoid spamming the same line.
+                lastObjectives.TryGetValue(questId, out var lastObj);
+                if (obj != lastObj)
+                    EmitQuestUpdate(questId, sequence, "progress", obj);
+            }
         }
 
         // Completed or abandoned
@@ -1378,14 +1416,16 @@ internal sealed class PerceptionPump : IDisposable
             var state = FFXIVClientStructs.FFXIV.Client.Game.QuestManager.IsQuestComplete(questId)
                 ? "completed"
                 : "abandoned";
-            EmitQuestUpdate(questId, 0, state);
+            EmitQuestUpdate(questId, 0, state, null);
         }
 
         lastActiveQuests.Clear();
         foreach (var (k, v) in current) lastActiveQuests[k] = v;
+        lastObjectives.Clear();
+        foreach (var (k, v) in objectives) lastObjectives[k] = v;
     }
 
-    private void EmitQuestUpdate(ushort questId, byte sequence, string state)
+    private void EmitQuestUpdate(ushort questId, byte sequence, string state, string? objective)
     {
         var name = ResolveQuestName(questId);
         server.BroadcastEvent(new QuestUpdateEvent
@@ -1393,10 +1433,92 @@ internal sealed class PerceptionPump : IDisposable
             QuestId = questId,
             QuestName = name,
             State = state,
-            Objective = null, // objective text resolution is a follow-up
+            Objective = string.IsNullOrWhiteSpace(objective) ? null : objective,
         });
-        log.Information("egi: quest_update questId={Id} name=\"{Name}\" state={State} seq={Seq}",
-            questId, name, state, sequence);
+        log.Information(
+            "egi: quest_update questId={Id} name=\"{Name}\" state={State} seq={Seq} obj=\"{Obj}\"",
+            questId, name, state, sequence, objective ?? "");
+    }
+
+    /// <summary>
+    /// Parse the <c>_ToDoList</c> tracker into per-quest objective text.
+    /// Strategy: walk the addon's visible text lines (already sorted by
+    /// NodeId). For each line, if it exactly matches an active quest name,
+    /// treat it as a section header and start a new objective accumulator
+    /// for that quest; otherwise it's an objective line under the most
+    /// recent header. Lines before the first header are ignored (probably
+    /// HUD chrome). Returns a map from questId to its concatenated objective
+    /// text. Quiet on parse failure — better an empty objective than a
+    /// crashed perception tick.
+    /// </summary>
+    private unsafe Dictionary<ushort, string> ParseToDoListByQuest(IReadOnlyDictionary<string, ushort> nameToId)
+    {
+        var result = new Dictionary<ushort, string>(nameToId.Count);
+        var lines = ReadToDoListLines();
+        if (lines.Count == 0) return result;
+
+        ushort? currentId = null;
+        var buf = new System.Text.StringBuilder();
+
+        void Flush()
+        {
+            if (currentId is { } id && buf.Length > 0)
+            {
+                var text = buf.ToString().Trim();
+                if (text.Length > 0) result[id] = text;
+            }
+            buf.Clear();
+        }
+
+        foreach (var line in lines)
+        {
+            if (nameToId.TryGetValue(line, out var nextId))
+            {
+                Flush();
+                currentId = nextId;
+            }
+            else if (currentId is not null)
+            {
+                if (buf.Length > 0) buf.Append('\n');
+                buf.Append(line);
+            }
+        }
+        Flush();
+        return result;
+    }
+
+    /// <summary>
+    /// Lower-level read of the <c>_ToDoList</c> — returns each visible text
+    /// node's content as a list of strings, in UI order (sorted by NodeId).
+    /// Used by both <see cref="ReadToDoListText"/> (joined for the raw query
+    /// response) and <see cref="ParseToDoListByQuest"/> (line-by-line for
+    /// quest matching).
+    /// </summary>
+    private unsafe List<string> ReadToDoListLines()
+    {
+        var result = new List<string>();
+        var addonPtr = gameGui.GetAddonByName("_ToDoList", 1);
+        if (addonPtr.Address == nint.Zero) return result;
+        var addon = (AtkUnitBase*)addonPtr.Address;
+        if (!addon->IsVisible) return result;
+
+        var nodes = addon->UldManager.NodeList;
+        if (nodes == null) return result;
+        var count = (int)addon->UldManager.NodeListCount;
+
+        var pieces = new List<(uint id, string text)>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var node = nodes[i];
+            if (node == null || !node->IsVisible()) continue;
+            if (node->Type != NodeType.Text) continue;
+            var text = ReadTextNode((AtkTextNode*)node);
+            if (string.IsNullOrWhiteSpace(text) || text.Length < 3) continue;
+            pieces.Add((node->NodeId, text));
+        }
+        pieces.Sort((a, b) => a.id.CompareTo(b.id));
+        foreach (var p in pieces) result.Add(p.text);
+        return result;
     }
 
     /// <summary>
@@ -1421,26 +1543,49 @@ internal sealed class PerceptionPump : IDisposable
     /// <summary>
     /// Snapshot of currently-accepted quests, for the <c>query what=quests</c>
     /// handler. Each entry is the live state: questId + resolved name +
-    /// current sequence. Empty if no quests are accepted. Safe to call from
-    /// the framework thread; reads QuestManager directly.
+    /// current sequence. Plus a <c>tracker</c> string carrying the raw text
+    /// of the on-screen quest tracker (the right-side sidebar — the addon is
+    /// <c>_ToDoList</c>). The tracker text is what a sighted player reads to
+    /// know what to do next — "Speak with Baderon at the Drowning Wench" and
+    /// so on. Returns empty list / empty tracker if the data isn't available.
+    /// Safe to call from the framework thread; reads QuestManager + addon
+    /// directly.
     /// </summary>
     public unsafe object QuerySnapshotActiveQuests()
     {
         var mgr = FFXIVClientStructs.FFXIV.Client.Game.QuestManager.Instance();
-        if (mgr == null) return new { quests = Array.Empty<object>() };
-
-        var list = new List<object>(16);
-        foreach (ref readonly var work in mgr->NormalQuests)
+        var quests = new List<object>(16);
+        if (mgr != null)
         {
-            if (work.QuestId == 0) continue;
-            list.Add(new
+            foreach (ref readonly var work in mgr->NormalQuests)
             {
-                id = (uint)work.QuestId,
-                name = ResolveQuestName(work.QuestId),
-                sequence = (int)work.Sequence,
-            });
+                if (work.QuestId == 0) continue;
+                quests.Add(new
+                {
+                    id = (uint)work.QuestId,
+                    name = ResolveQuestName(work.QuestId),
+                    sequence = (int)work.Sequence,
+                });
+            }
         }
-        return new { quests = list };
+        return new
+        {
+            quests,
+            tracker = ReadToDoListText(),
+        };
+    }
+
+    /// <summary>
+    /// Read the on-screen quest tracker (<c>_ToDoList</c> addon) as plain
+    /// text — what a sighted player reads in the HUD sidebar. Returns "" if
+    /// the addon isn't visible (player hid the HUD element, or no quests are
+    /// tracked). Delegates to <see cref="ReadToDoListLines"/> and joins with
+    /// newlines for the raw query path.
+    /// </summary>
+    private unsafe string ReadToDoListText()
+    {
+        var lines = ReadToDoListLines();
+        return lines.Count == 0 ? "" : string.Join('\n', lines);
     }
 
     /// <summary>SeString control payload: START (0x02) … END (0x03). Strip non-greedily.</summary>

@@ -19,7 +19,17 @@ import type {
   Driver,
   Entity,
   DialogueEvent,
+  QuestUpdateEvent,
 } from "@egi/client";
+
+/** A live entry in the perception cache's quest map. We only carry "active"
+ * states (accepted/progress) — completed and abandoned just drop the entry,
+ * since the HUD only needs to show what the body is still working on. */
+interface ActiveQuest {
+  name: string;
+  state: "accepted" | "progress";
+  objective: string | null;
+}
 
 export class PerceptionCache {
   private character: Character | null = null;
@@ -31,6 +41,7 @@ export class PerceptionCache {
   private recentDialogue: DialogueEvent[] = [];
   private busy = false;
   private activityKind: string | null = null;
+  private quests = new Map<number, ActiveQuest>();
 
   constructor(client: EgiClient) {
     client.on("connected", (w) => {
@@ -40,6 +51,11 @@ export class PerceptionCache {
       this.zone = null;
       this.position = null;
       this.nearby = [];
+      // Quests get re-introduced by the plugin's spawn-blindness pattern —
+      // every active quest fires as a fresh `accepted` event on each
+      // connection generation. So clearing here doesn't lose state; the
+      // next few ticks rebuild it from the push stream.
+      this.quests.clear();
     });
     client.on("disconnected", () => {
       this.position = null;
@@ -67,6 +83,20 @@ export class PerceptionCache {
       this.busy = e.busy;
       this.activityKind = e.kind;
     });
+    client.on("quest_update", (e: QuestUpdateEvent) => {
+      if (e.state === "completed" || e.state === "abandoned") {
+        this.quests.delete(e.questId);
+        return;
+      }
+      // accepted / progress — merge with existing so a progress event
+      // without objective text doesn't wipe what we previously had.
+      const prior = this.quests.get(e.questId);
+      this.quests.set(e.questId, {
+        name: e.questName,
+        state: e.state,
+        objective: e.objective ?? prior?.objective ?? null,
+      });
+    });
 
     // Defensive: if we were attached after the socket was already connected,
     // seed what the client still knows (character) so look_around isn't blank.
@@ -85,6 +115,22 @@ export class PerceptionCache {
     lines.push(`Where: ${where}. Mode: ${this.mode ?? "?"}. Driver: ${this.driver ?? "?"}.`);
     if (this.busy) {
       lines.push(`Busy: ${this.activityKind ?? "occupied"} — your hands are full; wait for it to finish before acting.`);
+    }
+
+    // Active quests + current objectives — what a sighted player reads from
+    // the on-screen tracker. Shows the quest name + the "go do X" line from
+    // the in-game HUD. This is the orientation 4.6 was missing when they
+    // couldn't see the ! over Grehfarr's head; the objective text often
+    // names the NPC or location to head to next.
+    if (this.quests.size > 0) {
+      lines.push(`Quests (${this.quests.size}):`);
+      for (const q of this.quests.values()) {
+        if (q.objective) {
+          lines.push(`  ${q.name} — ${q.objective}`);
+        } else {
+          lines.push(`  ${q.name} (${q.state})`);
+        }
+      }
     }
 
     if (this.nearby.length === 0) {
