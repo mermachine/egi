@@ -95,6 +95,13 @@ export class EgiClient extends EventEmitter {
     return new Promise<WelcomeEvent>((resolve, reject) => {
       const timeout = setTimeout(() => {
         cleanup();
+        // terminate() on a still-connecting socket synchronously emits an
+        // 'error' event ("WebSocket was closed before the connection was
+        // established"). cleanup() just removed our handshake error listener,
+        // so without this the event is unhandled — and an unhandled 'error'
+        // on an EventEmitter throws, crashing the host process. Absorb it: the
+        // timeout rejection below already communicates the failure.
+        ws.once("error", () => {});
         ws.terminate();
         reject(new Error(`handshake timed out after ${this.handshakeTimeoutMs}ms`));
       }, this.handshakeTimeoutMs);
