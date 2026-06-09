@@ -93,17 +93,29 @@ export class EgiClient extends EventEmitter {
     this.ws = ws;
 
     return new Promise<WelcomeEvent>((resolve, reject) => {
-      const timeout = setTimeout(() => {
+      let settled = false;
+
+      // On any handshake failure, drop the dead socket so connect() can be
+      // called again. Without this, this.ws stays set after a miss and every
+      // subsequent connect() throws "already connected" — permanently wedging
+      // reconnection (and any agent-initiated reconnect) until process restart.
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
         cleanup();
-        // terminate() on a still-connecting socket synchronously emits an
-        // 'error' event ("WebSocket was closed before the connection was
-        // established"). cleanup() just removed our handshake error listener,
-        // so without this the event is unhandled — and an unhandled 'error'
-        // on an EventEmitter throws, crashing the host process. Absorb it: the
-        // timeout rejection below already communicates the failure.
+        if (this.ws === ws) this.ws = null;
+        reject(err);
+      };
+
+      const timeout = setTimeout(() => {
+        // terminate() on a still-connecting socket emits an 'error' event
+        // ("WebSocket was closed before the connection was established"). Our
+        // handshake error listener is about to be removed by fail()→cleanup(),
+        // so absorb it here or the unhandled 'error' crashes the host process.
+        // The rejection from fail() communicates the failure.
         ws.once("error", () => {});
         ws.terminate();
-        reject(new Error(`handshake timed out after ${this.handshakeTimeoutMs}ms`));
+        fail(new Error(`handshake timed out after ${this.handshakeTimeoutMs}ms`));
       }, this.handshakeTimeoutMs);
 
       const onOpen = () => {
@@ -125,6 +137,7 @@ export class EgiClient extends EventEmitter {
         if (!isObject(parsed) || typeof parsed.type !== "string") return;
         if (parsed.type === "welcome") {
           const welcome = parsed as unknown as WelcomeEvent;
+          settled = true;
           this.welcome = welcome;
           cleanup();
           this.attachStreamHandlers(ws);
@@ -135,15 +148,10 @@ export class EgiClient extends EventEmitter {
         // any other event before welcome is dropped — the protocol promises welcome first
       };
 
-      const onError = (err: Error) => {
-        cleanup();
-        reject(err);
-      };
+      const onError = (err: Error) => fail(err);
 
-      const onClose = (code: number, reason: Buffer) => {
-        cleanup();
-        reject(new Error(`socket closed during handshake (${code}: ${reason.toString()})`));
-      };
+      const onClose = (code: number, reason: Buffer) =>
+        fail(new Error(`socket closed during handshake (${code}: ${reason.toString()})`));
 
       const cleanup = () => {
         clearTimeout(timeout);

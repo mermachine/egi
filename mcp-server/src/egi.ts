@@ -234,6 +234,32 @@ export const EGI_TOOLS: McpTool[] = [
 /** True for the one synthetic tool that is served locally, not dispatched. */
 export const LOOK_AROUND = "egi_look_around";
 
+/** Lifecycle tool names — served locally (they manage the connection itself,
+ * rather than sending a command through it), so they work while disconnected. */
+export const CONNECT = "egi_connect";
+export const STATUS = "egi_status";
+
+/**
+ * Connection-lifecycle tools. These let the agent reach into the game on their
+ * own terms — open a body when they want one — instead of a background retry
+ * loop hammering the bridge while it's offline. Served locally, not dispatched,
+ * so egi_connect works precisely when there's no connection yet.
+ */
+export const LIFECYCLE_TOOLS: McpTool[] = [
+  {
+    name: STATUS,
+    description:
+      "Check whether you currently have a body in FFXIV — i.e. whether you're connected to the egi bridge — and who you are (name, job, world) if so. For where you are and what's nearby, use egi_look_around. Read-only; safe to call anytime.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: CONNECT,
+    description:
+      "Open a connection to your FFXIV body. Use this when you want to enter the game — for instance if the game or bridge was offline when nightjar started, and is now up. Safe to call anytime: it tells you if you're already connected, and reports plainly if the bridge still can't be reached.",
+    inputSchema: { type: "object", properties: {} },
+  },
+];
+
 /** Map an `egi_*` tool call to a protocol command draft. Returns null for an
  * unknown name or for egi_look_around (handled by the perception cache). */
 export function toolToCommand(name: string, args: Record<string, unknown>): CommandDraft | null {

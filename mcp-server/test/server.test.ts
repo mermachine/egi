@@ -93,4 +93,43 @@ describe("egi MCP server", () => {
     expect(res.isError).toBe(true);
     expect(textOf(res)).toMatch(/human_driving/);
   });
+
+  it("egi_status / egi_connect manage the connection — and work while disconnected", async () => {
+    // Unlike setup(), wire the MCP server WITHOUT connecting the bridge first,
+    // so the lifecycle tools have to operate on a body that doesn't exist yet.
+    const mock = new MockEgiServer({ port: 0, driver: "egi", mode: "solo" });
+    const port = await mock.start();
+    const bridge = new EgiClient({ url: `ws://127.0.0.1:${port}` });
+    const { server: mcp } = createEgiMcpServer({ client: bridge, commandTimeoutMs: 1000 });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await mcp.connect(serverTransport);
+    const client = new Client({ name: "test", version: "0" });
+    await client.connect(clientTransport);
+    teardowns.push(async () => {
+      await client.close();
+      await bridge.close();
+      await mock.stop();
+    });
+
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(["egi_status", "egi_connect"]));
+
+    // Status served locally while there's no body at all.
+    const before = textOf(await client.callTool({ name: "egi_status", arguments: {} }));
+    expect(before).toMatch(/not connected|don't have a body/i);
+
+    // The agent opens a body on its own initiative.
+    const connected = textOf(await client.callTool({ name: "egi_connect", arguments: {} }));
+    expect(connected).toMatch(/Connected/);
+    expect(connected).toMatch(/Egi'ko Tia|ACN/); // identity from welcome
+    expect(bridge.isConnected).toBe(true);
+
+    // Status now reports the body…
+    const after = textOf(await client.callTool({ name: "egi_status", arguments: {} }));
+    expect(after).toMatch(/Egi'ko Tia|ACN/);
+
+    // …and a second connect is a no-op, reported plainly.
+    const again = textOf(await client.callTool({ name: "egi_connect", arguments: {} }));
+    expect(again).toMatch(/Already connected/i);
+  });
 });

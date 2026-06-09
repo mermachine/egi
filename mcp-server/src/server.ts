@@ -12,7 +12,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { EgiClient } from "@egi/client";
-import { CommandDispatcher, EGI_TOOLS, LOOK_AROUND, describeAck, toolToCommand } from "./egi.js";
+import { CommandDispatcher, CONNECT, EGI_TOOLS, LIFECYCLE_TOOLS, LOOK_AROUND, STATUS, describeAck, toolToCommand } from "./egi.js";
 import { PerceptionCache } from "./perception.js";
 
 export interface EgiMcpServerOptions {
@@ -52,11 +52,25 @@ export function createEgiMcpServer(opts: EgiMcpServerOptions): EgiMcpServerHandl
     { capabilities: { tools: {} } },
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: EGI_TOOLS }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [...EGI_TOOLS, ...LIFECYCLE_TOOLS],
+  }));
 
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const name = req.params.name;
     const args = (req.params.arguments ?? {}) as Record<string, unknown>;
+
+    // Connection lifecycle, served locally — these manage the socket itself, so
+    // they must work while disconnected (egi_connect especially).
+    if (name === STATUS) {
+      notifyToolCall({ name, args });
+      return { content: [{ type: "text" as const, text: describeStatus(client) }] };
+    }
+    if (name === CONNECT) {
+      const text = await connectBody(client);
+      notifyToolCall({ name, args });
+      return { content: [{ type: "text" as const, text }] };
+    }
 
     // Spatial perception, served locally from the cache — the spawn-blindness fix.
     if (name === LOOK_AROUND) {
@@ -94,4 +108,39 @@ export function createEgiMcpServer(opts: EgiMcpServerOptions): EgiMcpServerHandl
   }
 
   return { server, dispatcher, perception };
+}
+
+/**
+ * Render the agent's embodiment state as tool-result text — "do I have a body,
+ * and who am I?" Surroundings (zone, who's nearby) are egi_look_around's job.
+ */
+function describeStatus(client: EgiClient): string {
+  if (!client.isConnected) {
+    return "You don't have a body right now — not connected to the egi bridge. Call egi_connect to try to enter the game (it needs the game running with the plugin loaded).";
+  }
+  const c = client.character;
+  if (!c) return "Connected to the egi bridge, but no character has arrived yet.";
+  return `You're in-game as ${c.name} — ${c.job} Lv${c.level}, ${c.world} · ${c.dataCenter}. Use egi_look_around to see where you are and who's nearby.`;
+}
+
+/**
+ * Open a body on the agent's own initiative. Reports plainly if already
+ * connected, attempts a connect otherwise, and never throws — success or the
+ * reason-why-not comes back as readable text the model can act on. (The client's
+ * handshake-failure cleanup is what lets this be retried after a miss.)
+ */
+async function connectBody(client: EgiClient): Promise<string> {
+  if (client.isConnected) {
+    const c = client.character;
+    return c
+      ? `Already connected — you're ${c.name} on ${c.world}. (egi_look_around to orient.)`
+      : "Already connected to the egi bridge.";
+  }
+  try {
+    const c = (await client.connect()).character;
+    return `Connected. You're ${c.name} — ${c.job} Lv${c.level}, ${c.world} · ${c.dataCenter}. Use egi_look_around to take in your surroundings.`;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return `Couldn't reach your body — the egi bridge isn't answering (${msg}). The game or plugin may be offline; try again once it's up.`;
+  }
 }
