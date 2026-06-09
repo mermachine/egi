@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { EgiClient } from "@egi/client";
 import { createEgiMcpServer } from "./server.js";
+import type { Notebook } from "./notebook.js";
 
 export interface HttpMcpOptions {
   /** The shared egi client (perception consumer holds the same instance). */
@@ -27,6 +28,9 @@ export interface HttpMcpOptions {
   /** Optional observer fired for each tool call — see EgiMcpServerOptions.onToolCall.
    *  Lets the hosting process mirror the agent's in-game actions to a console stream. */
   onToolCall?: (info: { name: string; args: Record<string, unknown>; ack?: unknown }) => void;
+  /** The agent's persistent notebook — see EgiMcpServerOptions.notebook. Inject a
+   *  file-backed one to make objectives/progress/knowledge survive restarts. */
+  notebook?: Notebook;
 }
 
 export interface HttpMcpHandle {
@@ -40,7 +44,7 @@ export async function startHttpMcpServer(opts: HttpMcpOptions): Promise<HttpMcpH
   const host = opts.host ?? "127.0.0.1";
   const path = opts.path ?? "/mcp";
 
-  const { server } = createEgiMcpServer({ client: opts.client, onToolCall: opts.onToolCall });
+  const { server } = createEgiMcpServer({ client: opts.client, onToolCall: opts.onToolCall, notebook: opts.notebook });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
   await server.connect(transport);
 

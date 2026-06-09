@@ -13,6 +13,7 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { EgiClient } from "@egi/client";
 import { createEgiMcpServer } from "./server.js";
+import { Notebook, fileNotebookPersistence } from "./notebook.js";
 
 function arg(flag: string, env: string, fallback: string): string {
   const i = process.argv.indexOf(flag);
@@ -27,9 +28,15 @@ async function main(): Promise<void> {
   const secret = arg("--secret", "EGI_SECRET", "");
   const client = new EgiClient({ url, secret: secret || undefined });
 
+  // A file-backed notebook so the egi's objectives/progress/knowledge survive
+  // across runs — the whole point of cognition that outlives a conversation.
+  const notebookPath = arg("--notebook", "EGI_NOTEBOOK", "egi-notebook.json");
+  const notebook = new Notebook(fileNotebookPersistence(notebookPath));
+  log(`notebook: ${notebookPath}`);
+
   // Attach the perception cache + dispatcher listeners BEFORE connecting, so
   // we don't miss the `welcome` (it's emitted once, at connect).
-  const { server } = createEgiMcpServer({ client });
+  const { server } = createEgiMcpServer({ client, notebook });
 
   let retry: ReturnType<typeof setTimeout> | null = null;
   const scheduleReconnect = () => {

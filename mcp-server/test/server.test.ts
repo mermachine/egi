@@ -94,6 +94,61 @@ describe("egi MCP server", () => {
     expect(textOf(res)).toMatch(/human_driving/);
   });
 
+  it("lists the notebook tools alongside the action tools", async () => {
+    const { client } = await setup();
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    expect(names).toContain("egi_recall");
+    expect(names).toContain("egi_remember");
+  });
+
+  it("egi_recall starts empty, then reflects what egi_remember writes", async () => {
+    const { client } = await setup();
+
+    const empty = textOf(await client.callTool({ name: "egi_recall", arguments: {} }));
+    expect(empty).toMatch(/empty/i);
+
+    const wrote = await client.callTool({
+      name: "egi_remember",
+      arguments: { section: "objectives", content: "Find N'delika at the Mizzenmast." },
+    });
+    expect(wrote.isError).toBeFalsy();
+    expect(textOf(wrote)).toMatch(/Saved objectives/);
+
+    const recalled = textOf(await client.callTool({ name: "egi_recall", arguments: {} }));
+    expect(recalled).toMatch(/## Objectives/);
+    expect(recalled).toMatch(/N'delika/);
+  });
+
+  it("egi_remember append accumulates lines", async () => {
+    const { client } = await setup();
+    await client.callTool({ name: "egi_remember", arguments: { section: "progress", content: "Arrived in Limsa." } });
+    await client.callTool({
+      name: "egi_remember",
+      arguments: { section: "progress", content: "Reached the plaza.", mode: "append" },
+    });
+    const recalled = textOf(await client.callTool({ name: "egi_recall", arguments: {} }));
+    expect(recalled).toMatch(/Arrived in Limsa\./);
+    expect(recalled).toMatch(/Reached the plaza\./);
+  });
+
+  it("egi_remember rejects an unknown section as an error result", async () => {
+    const { client } = await setup();
+    const res = await client.callTool({
+      name: "egi_remember",
+      arguments: { section: "inventory", content: "10 potions" },
+    });
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).toMatch(/objectives, progress, knowledge/);
+  });
+
+  it("egi_recall / egi_remember are served locally — they never hit the wire", async () => {
+    const { client, received } = await setup();
+    await client.callTool({ name: "egi_remember", arguments: { section: "knowledge", content: "Baderon runs the Wench." } });
+    await client.callTool({ name: "egi_recall", arguments: {} });
+    // The notebook is cognition, not a body command — nothing should reach the plugin.
+    expect(received.length).toBe(0);
+  });
+
   it("egi_status / egi_connect manage the connection — and work while disconnected", async () => {
     // Unlike setup(), wire the MCP server WITHOUT connecting the bridge first,
     // so the lifecycle tools have to operate on a body that doesn't exist yet.

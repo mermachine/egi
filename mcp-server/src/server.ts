@@ -14,6 +14,17 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import type { EgiClient } from "@egi/client";
 import { CommandDispatcher, CONNECT, EGI_TOOLS, LIFECYCLE_TOOLS, LOOK_AROUND, STATUS, describeAck, toolToCommand } from "./egi.js";
 import { PerceptionCache } from "./perception.js";
+import {
+  Notebook,
+  NOTEBOOK_TOOLS,
+  NOTEBOOK_SECTIONS,
+  RECALL,
+  REMEMBER,
+  isNotebookSection,
+  renderNotebook,
+  renderSection,
+  type RememberMode,
+} from "./notebook.js";
 
 export interface EgiMcpServerOptions {
   /** The egi client (injected; shared with the perception consumer when paired). */
@@ -30,18 +41,27 @@ export interface EgiMcpServerOptions {
    * like `egi_look_around`. Never throws into the request path.
    */
   onToolCall?: (info: { name: string; args: Record<string, unknown>; ack?: unknown }) => void;
+  /**
+   * The agent's persistent notebook (objectives / progress / knowledge), served
+   * locally by egi_recall / egi_remember. Inject one with file persistence to
+   * make it survive across sessions; omit it for an ephemeral session-only
+   * notebook (fine for tests and short-lived runs).
+   */
+  notebook?: Notebook;
 }
 
 export interface EgiMcpServerHandle {
   server: Server;
   dispatcher: CommandDispatcher;
   perception: PerceptionCache;
+  notebook: Notebook;
 }
 
 export function createEgiMcpServer(opts: EgiMcpServerOptions): EgiMcpServerHandle {
   const { client } = opts;
   const dispatcher = new CommandDispatcher(client, opts.commandTimeoutMs ?? 120_000);
   const perception = new PerceptionCache(client);
+  const notebook = opts.notebook ?? new Notebook();
 
   // Terminal acks resolve in-flight dispatches; a dropped socket fails them closed.
   client.on("command_ack", (ack) => dispatcher.handleAck(ack));
@@ -53,7 +73,7 @@ export function createEgiMcpServer(opts: EgiMcpServerOptions): EgiMcpServerHandl
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...EGI_TOOLS, ...LIFECYCLE_TOOLS],
+    tools: [...EGI_TOOLS, ...NOTEBOOK_TOOLS, ...LIFECYCLE_TOOLS],
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
@@ -76,6 +96,18 @@ export function createEgiMcpServer(opts: EgiMcpServerOptions): EgiMcpServerHandl
     if (name === LOOK_AROUND) {
       notifyToolCall({ name, args });
       return { content: [{ type: "text" as const, text: perception.summary() }] };
+    }
+
+    // The notebook — persistent cognition, served locally (never sent to the
+    // body). Read is always safe; write validates the section/mode first.
+    if (name === RECALL) {
+      notifyToolCall({ name, args });
+      return { content: [{ type: "text" as const, text: renderNotebook(notebook.read()) }] };
+    }
+    if (name === REMEMBER) {
+      const res = applyRemember(notebook, args);
+      notifyToolCall({ name, args });
+      return { content: [{ type: "text" as const, text: res.text }], isError: res.isError };
     }
 
     const draft = toolToCommand(name, args);
@@ -107,7 +139,34 @@ export function createEgiMcpServer(opts: EgiMcpServerOptions): EgiMcpServerHandl
     }
   }
 
-  return { server, dispatcher, perception };
+  return { server, dispatcher, perception, notebook };
+}
+
+/**
+ * Validate a raw egi_remember tool call and apply it. Returns the tool-result
+ * text + whether it's an error. Kept here (not in Notebook) so the store stays
+ * strict about its inputs while the model gets a readable nudge when it passes a
+ * bad section or forgets the content.
+ */
+function applyRemember(notebook: Notebook, args: Record<string, unknown>): { text: string; isError: boolean } {
+  const section = args.section;
+  if (!isNotebookSection(section)) {
+    return {
+      text: `I can only write to these notebook sections: ${NOTEBOOK_SECTIONS.join(", ")}. (You gave: ${JSON.stringify(section)}.)`,
+      isError: true,
+    };
+  }
+  const mode = (args.mode ?? "set") as RememberMode;
+  if (mode !== "set" && mode !== "append" && mode !== "clear") {
+    return { text: `mode must be one of: set, append, clear. (You gave: ${JSON.stringify(args.mode)}.)`, isError: true };
+  }
+  const content = typeof args.content === "string" ? args.content : "";
+  if (mode !== "clear" && content.trim().length === 0) {
+    return { text: `Nothing to write — pass 'content' for a ${mode}, or use mode 'clear' to empty the section.`, isError: true };
+  }
+  const state = notebook.remember(section, content, mode);
+  const verb = mode === "clear" ? "Cleared" : mode === "append" ? "Added to" : "Saved";
+  return { text: `${verb} ${section}.\n${renderSection(section, state)}`, isError: false };
 }
 
 /**

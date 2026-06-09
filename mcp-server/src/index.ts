@@ -18,3 +18,17 @@ export {
 export type { CommandDraft, McpTool } from "./egi.js";
 
 export { PerceptionCache } from "./perception.js";
+
+export {
+  Notebook,
+  NOTEBOOK_TOOLS,
+  NOTEBOOK_SECTIONS,
+  fileNotebookPersistence,
+  renderNotebook,
+} from "./notebook.js";
+export type {
+  NotebookSection,
+  NotebookState,
+  NotebookPersistence,
+  RememberMode,
+} from "./notebook.js";
